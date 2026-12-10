@@ -6,7 +6,7 @@
 
 Construir uma plataforma local de time de agentes inspirada no
 [OpenMausBot](https://github.com/milind-soni/OpenMausBot): vários bots, cada um um agente real
-rodando sobre um CLI de assinatura já logado na máquina, conversando entre si e usando conectores
+rodando sobre um CLI de assinatura já loggedIn na máquina, conversando entre si e usando conectores
 MCP.
 
 O motivo é **estudo de IA e arquitetura**. O Mateus quer terminar sabendo explicar cada peça,
@@ -43,14 +43,14 @@ entre os engines que estão disponíveis.
 **Anti-objetivos** (falha, mesmo se funcionar)
 
 - Código que o Mateus não consegue explicar. Etapa grande demais para entender é etapa errada.
-- Chamar API paga de LLM com token. Só CLIs de assinatura já logados.
+- Chamar API paga de LLM com token. Só CLIs de assinatura já loggedIns.
 - Dado real de cliente ou conector corporativo não aprovado. Vale a regra do repo: corpus
   sintético ou pessoal.
 - Copiar código do MausBot. Ele é leitura de referência; o código aqui é escrito do zero.
 
 ## 3. Restrições
 
-- Máquina hoje: `claude` 2.1.341, Node 25, pnpm. **`codex`, `grok` e `gemini` não estão instalados.**
+- Máquina hoje: `claude` 2.1.341, Node 25, pnpm. **`codex`, `grok` e `gemini` não estão installeds.**
 - Conectores da conta claude.ai (Slack, Gmail) pertencem ao login do Claude e não podem ser
   reexpostos a outro engine. O gateway precisa de servidores MCP com credencial própria.
 - MCP novo com dado da empresa exige aprovação da organização antes.
@@ -115,18 +115,18 @@ pediria Rust e o núcleo rodando como processo à parte de outra linguagem.
 
 **Driver.** Interface única:
 
-- `probe()` → `{ instalado, logado, modelos[] }` (alimenta "disponível").
+- `probe()` → `{ installed, loggedIn, models[] }` (alimenta "disponível").
 - `runTurn({ prompt, model, systemPrompt, mcpEndpoint, sessionRef, signal })` → fluxo assíncrono
   de eventos canônicos. O driver traduz o protocolo nativo; nada fora dele conhece esse protocolo.
 - Erro de driver vira `turn.failed`, nunca derruba o núcleo.
 
 Drivers previstos: `fake` (determinístico, roteirizado por arquivo — serve para testes e como
 segundo engine enquanto não há outro CLI), `claude` (`claude -p` com entrada e saída
-`stream-json`), `codex` (quando instalado). Outros engines entram pelo mesmo contrato.
+`stream-json`), `codex` (quando installed). Outros engines entram pelo mesmo contrato.
 
-**Bot.** Arquivo de configuração: `id`, `nome`, `instrucoes`, `modelo` (`auto` ou
-`engine/modelo`), `enginesPermitidos[]`, `ferramentas[]` (permitidas no gateway),
-`ferramentasSensiveis[]`.
+**Bot.** Arquivo de configuração: `id`, `name`, `instructions`, `model` (`auto` ou
+`engine/modelo`), `allowedEngines[]`, `tools[]` (permitidas no gateway),
+`sensitiveTools[]`.
 
 **Thread e Store.** Thread é uma conversa com um ou mais bots. Persistência: append de eventos
 em `<home>/threads/<threadId>.ndjson`. O estado é sempre reconstruído dobrando os eventos.
@@ -135,18 +135,18 @@ Regras de thread com vários bots *(minha escolha)*:
 
 - Cada mensagem do usuário vai para **um** bot: o endereçado (`@bot`) ou o bot padrão da thread.
   Ninguém responde sem ser chamado.
-- Um bot enxerga só a própria conversa. O que outros bots disseram ele busca com `ler_thread`.
+- Um bot enxerga só a própria conversa. O que outros bots disseram ele busca com `read_thread`.
 - A sessão nativa do CLI é guardada por trio `(thread, bot, engine)`. Se o roteador troca o
   engine daquele bot, o núcleo abre sessão nova e passa um resumo do histórico dele, montado
   dos eventos.
-- Turno filho criado por `delegar` começa sempre em sessão nova, recebendo só o texto da tarefa.
+- Turno filho criado por `delegate` começa sempre em sessão nova, recebendo só o texto da tarefa.
 
 **Gateway MCP.** Servidor MCP HTTP no próprio núcleo. Cada turno recebe um token que identifica
 bot e thread; o gateway usa esse token para filtrar ferramentas pelo que o bot pode usar e para
 carimbar eventos. Expõe:
 
 - ferramentas de conectores externos (o núcleo é cliente MCP deles, com credencial própria);
-- ferramentas internas: `delegar(bot, tarefa)`, `postar_na_thread`, `ler_thread`.
+- ferramentas internas: `delegate(bot, task)`, `post_to_thread`, `read_thread`.
 
 Memória de longo prazo dos bots fica fora da v1 *(minha escolha)*: é uma peça inteira à parte.
 
@@ -161,7 +161,7 @@ em qualquer engine.
 emite `tool.approval_needed`, segura a chamada, e só encaminha depois de `approve`/`deny` vindo
 da API. Como fica no gateway, funciona igual para todo engine.
 
-**Time.** `delegar` cria um turno filho para o bot alvo na mesma thread e devolve o resultado
+**Time.** `delegate` cria um turno filho para o bot alvo na mesma thread e devolve o resultado
 como retorno da ferramenta. Orquestrador = bot cujas instruções mandam quebrar e delegar. Limite
 de profundidade e de turnos por pedido para não entrar em laço.
 
@@ -169,24 +169,24 @@ de profundidade e de turnos por pedido para não entrar em laço.
 
 Roda só quando o bot está em `auto`. Entrada: texto da tarefa + ferramentas do bot.
 
-1. **Classificar** a tarefa em `tipo` (ex.: extração, síntese, código, raciocínio, conversa) e
-   `dificuldade` (baixa, média, alta). v1: regras simples primeiro; se não decidirem, uma chamada
+1. **Classificar** a tarefa em `taskType` (ex.: extração, síntese, código, raciocínio, conversa) e
+   `difficulty` (baixa, média, alta). v1: regras simples primeiro; se não decidirem, uma chamada
    ao modelo mais barato disponível. O custo da classificação entra no log.
 2. **Filtrar** candidatos: engine habilitado → permitido para o bot → `probe()` ok → não marcado
    como em limite de cota.
-3. **Escolher**: entre os candidatos cuja nota para aquele `tipo` atinge o mínimo exigido pela
-   `dificuldade`, o de menor peso de custo. Empate → maior nota. Ninguém atinge → o de maior nota.
+3. **Escolher**: entre os candidatos cuja nota para aquele `taskType` atinge o mínimo exigido pela
+   `difficulty`, o de menor peso de custo. Empate → maior nota. Ninguém atinge → o de maior nota.
 4. **Emitir** `route.decided` com candidatos, notas, escolhido e motivo em texto.
 
-Dados: uma tabela editável `modelos.yaml` com, por modelo, `engine`, `pesoCusto` (relativo, não
-dólar) e `notas` por tipo de tarefa. As notas iniciais vêm de benchmarks públicos, com a fonte
+Dados: uma tabela editável `models.yaml` com, por modelo, `engine`, `costWeight` (relativo, não
+dólar) e `scores` por tipo de tarefa. As notas iniciais vêm de benchmarks públicos, com a fonte
 anotada ao lado de cada uma. O roteador escolhe engine **e** tamanho do modelo.
 
 Erro de limite de cota vindo de um driver marca o modelo como indisponível por um tempo. O turno
 só é refeito com o próximo candidato se ainda não houve nenhum `tool.requested`; depois disso
 ele termina em `turn.failed` com o motivo, para não repetir ação já executada *(minha escolha)*.
 
-Para a v2 (fora do escopo): cada turno já grava `tipo`, `dificuldade`, modelo, uso e desfecho,
+Para a v2 (fora do escopo): cada turno já grava `taskType`, `difficulty`, modelo, uso e desfecho,
 o que permite depois recalibrar a tabela com resultados próprios.
 
 ## 6. Etapas
@@ -201,8 +201,8 @@ com as próprias palavras em uma nota curta. Sem o passo 4 a etapa não fecha.
 | 2 | App desktop: casca Electron + chat mínimo + store | dois processos; cliente que só dobra eventos; event sourcing | `electron/`, `src/` (store + reducer) | `pnpm dev` abre a janela; o app sobe o núcleo como processo filho; lista de bots, thread e streaming do fake na tela; fechar e reabrir reconstrói a conversa do NDJSON |
 | 3 | Driver `claude` | adaptador; protocolo nativo → canônico | `server/drivers/` (driver do Claude) | resposta real em streaming na janela; botão de cancelar funciona |
 | 4 | Registry + bots + repasse MCP | config → instância; MCP visto de fora | `server/harness/`, `agents-mcp.ts` | criar e editar bot pela tela; dois bots com instruções diferentes; um deles usa um servidor MCP local repassado |
-| 5 | Segundo engine real | prova de que a interface de driver se sustenta | driver do Codex, `server/drivers/acp/` | painel de engines mostra instalado/logado/modelos; mesmo bot roda em dois engines sem mudar nada fora do driver |
-| 6 | Gateway MCP + ferramentas internas | núcleo no meio de toda chamada; cliente e servidor MCP | `agents-bridge.ts`, `agents-proxy.ts`, `agents-*-tool.ts` | repasse removido; os dois engines veem as mesmas ferramentas; chamadas de ferramenta aparecem na thread; `delegar` funciona |
+| 5 | Segundo engine real | prova de que a interface de driver se sustenta | driver do Codex, `server/drivers/acp/` | painel de engines mostra installed/loggedIn/modelos; mesmo bot roda em dois engines sem mudar nada fora do driver |
+| 6 | Gateway MCP + ferramentas internas | núcleo no meio de toda chamada; cliente e servidor MCP | `agents-bridge.ts`, `agents-proxy.ts`, `agents-*-tool.ts` | repasse removido; os dois engines veem as mesmas ferramentas; chamadas de ferramenta aparecem na thread; `delegate` funciona |
 | 7 | Broker de aprovação | human-in-the-loop | permission broker | ferramenta sensível pausa o turno e mostra um cartão; aprovar ou negar na tela decide |
 | 8 | Roteador de modelo | seleção por qualidade × custo × disponibilidade | `server/decider/` | seletor `auto`/fixo por bot; bot em `auto` escolhe modelos diferentes para tarefa fácil e difícil; a tela mostra o escolhido e o motivo; tabela de modelos editável |
 | 9 | Time de exemplo | orquestração | `docs/features/bots-and-tasks` | orquestrador + coletores + redator geram um diário a partir de uma pasta de notas sintéticas; a mesma entrada roda duas vezes, time em `auto` e time fixo no maior modelo, e compara-se a soma dos pesos de custo e a qualidade por uma rubrica curta |
@@ -221,6 +221,8 @@ O Mateus falou de arquitetura e resultado; estas escolhas de implementação sã
 - **TypeScript em Node, pnpm.** Mesma linguagem do MausBot, o que torna a leitura de referência direta.
 - **Um pacote só**, pastas por peça: `core/` (eventos, bus, store), `drivers/`, `registry/`,
   `gateway/`, `router/`, `api/`, `cli/`, `web/` (janela), `desktop/` (casca Electron).
+- **Código em inglês** (decisão do Mateus): nomes de variáveis, funções, tipos e campos, comentários, nomes de teste e mensagens de erro. Documentação em português.
+- **Interface em português e inglês** (decisão do Mateus): textos da janela vêm de um dicionário por idioma, com seletor; o núcleo responde erros como código, e a janela traduz.
 - **Poucas dependências**: SDK oficial de MCP, um validador de esquema, um servidor HTTP leve,
   um runner de teste.
 - **Electron + React + Vite** para o app. O processo principal do Electron sobe o núcleo como
@@ -230,7 +232,7 @@ O Mateus falou de arquitetura e resultado; estas escolhas de implementação sã
 - **Custo como peso relativo**, não dólar.
 - **Ferramentas nativas do engine desligadas na v1.**
 - **Dados em `~/.cookies-bot/`** (configurável por variável de ambiente); nada de transcript no git.
-- **Config de bots e `modelos.yaml` versionados** em `bots/config/`.
+- **Config de bots e `models.yaml` versionados** em `bots/config/`.
 - **Testes**: driver `fake` para o núcleo; para drivers reais, gravações do protocolo nativo
   reproduzidas em teste, mais um teste ao vivo opcional.
 

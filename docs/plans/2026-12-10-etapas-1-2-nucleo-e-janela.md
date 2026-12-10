@@ -23,8 +23,9 @@
 - Dados de execução em `~/.cookies-bot/` (variável `COOKIES_HOME` troca o lugar). Nada de transcript no git.
 - Poucas dependências: só as do Tech Stack acima.
 - Núcleo em TypeScript que o Node executa sem transpilar: `erasableSyntaxOnly`, imports com extensão `.ts`, sem `enum` e sem parameter properties.
-- Só macOS. Sem assinatura, instalador ou atualização automática.
-- Texto de interface em português.
+- Só macOS. Sem assinatura, installedr ou atualização automática.
+- **Código em inglês:** nomes de variáveis, funções, tipos e campos, comentários, nomes de teste e mensagens de erro do código. Decisão do Mateus em 2026-12-10.
+- **Interface em português e inglês** (decisão do Mateus em 2026-12-10). Todo texto que aparece na janela vem de um dicionário, nunca escrito direto no componente. Documentação em português.
 - Commits seguem a convenção de trailer do repo; commitar só com o ok do Mateus na execução.
 
 ## Review Focus
@@ -148,7 +149,7 @@ export class EventBus {
 }
 ```
 
-- [ ] **Step 1 (Claude):** escrever os testes e o esqueleto da classe com corpos `throw new Error('TODO Mateus')`:
+- [ ] **Step 1 (Claude):** escrever os testes e o esqueleto da classe com corpos `throw new Error('TODO')`:
 
 ```ts
 test('entrega a todos os inscritos, na ordem de inscrição', …);      // ordem ['a','b']
@@ -158,7 +159,7 @@ test('cancelar durante a entrega não pula o inscrito seguinte', …);  // a se 
 test('cancelar duas vezes não quebra', …);
 ```
 
-- [ ] **Step 2:** `pnpm test tests/core/bus.test.ts` → 5 falhas `TODO Mateus`.
+- [ ] **Step 2:** `pnpm test tests/core/bus.test.ts` → 5 falhas `TODO`.
 - [ ] **Step 3 (Mateus):** implementar o corpo.
 - [ ] **Step 4:** mesmos testes → verde. Claude revisa o código do Mateus.
 - [ ] **Step 5:** commit `feat(cookies-bot): event bus`.
@@ -205,7 +206,7 @@ test('listThreads devolve só ids válidos, sem extensão', …);
 
 ```ts
 // driver.ts
-export type ProbeResult = { instalado: boolean; logado: boolean; modelos: string[] };
+export type ProbeResult = { installed: boolean; loggedIn: boolean; models: string[] };
 export type TurnInput = {
   prompt: string; model: string; systemPrompt: string;
   mcpEndpoint: string | null; sessionRef: string | null; signal: AbortSignal;
@@ -232,7 +233,7 @@ export class FakeDriver implements Driver {
 export function loadFakeScript(path: string): Promise<FakeScript>;
 ```
 
-Comportamento: `probe()` → `{ instalado: true, logado: true, modelos: ['rapido', 'caprichado'] }`. Sem `reply` que case, responde `"[fake/<model>] <prompt>"` em pedaços de uma palavra. Emite um `text.delta` por pedaço com `delayMs` entre eles, depois `text.done` com o texto inteiro, depois `turn.usage` (tokens = número de palavras do prompt e da resposta). `error` → lança `Error(error)` **depois** de emitir o primeiro pedaço, se houver `chunks`. Se `signal` abortar, para de emitir e lança `DOMException` de nome `AbortError`.
+Comportamento: `probe()` → `{ installed: true, loggedIn: true, models: ['fast', 'careful'] }`. Sem `reply` que case, responde `"[fake/<model>] <prompt>"` em pedaços de uma palavra. Emite um `text.delta` por pedaço com `delayMs` entre eles, depois `text.done` com o texto inteiro, depois `turn.usage` (tokens = número de palavras do prompt e da resposta). `error` → lança `Error(error)` **depois** de emitir o primeiro pedaço, se houver `chunks`. Se `signal` abortar, para de emitir e lança `DOMException` de nome `AbortError`.
 
 `config/fake-script.json`: `delayMs: 40`, uma resposta para `^oi`, uma longa (≥ 30 pedaços) para `^conta`, e `{ "match": "^!erro", "chunks": ["começando…"], "error": "falha roteirizada" }`.
 
@@ -240,7 +241,7 @@ Comportamento: `probe()` → `{ instalado: true, logado: true, modelos: ['rapido
 
 ```ts
 test('emite deltas, depois done com o texto inteiro, depois usage', …);
-test('sem resposta roteirizada ecoa o prompt com o modelo', …);          // text.done.data.text === '[fake/rapido] bom dia'
+test('sem resposta roteirizada ecoa o prompt com o modelo', …);          // text.done.data.text === '[fake/fast] bom dia'
 test('entrada com error emite o primeiro pedaço e lança', …);
 test('abortar no meio para a emissão e lança AbortError', …);            // delayMs 5, abort após o 2º delta; nenhum text.done
 test('probe lista os dois modelos', …);
@@ -257,7 +258,7 @@ test('probe lista os dois modelos', …);
 **Interfaces — Consumes:** `EventBus`, `ThreadStore`, `Driver`, `makeEvent`. **Produces:**
 
 ```ts
-export type BotConfig = { id: string; nome: string; instrucoes: string; modelo: string }; // 'engine/modelo'; campos restantes da spec na etapa 4
+export type BotConfig = { id: string; name: string; instructions: string; model: string }; // 'engine/modelo'; campos restantes da spec na etapa 4
 export class UnknownBotError extends Error {}
 export class TurnActiveError extends Error {}
 export class Harness {
@@ -277,14 +278,14 @@ Regras que o corpo deve cumprir:
 3. Driver terminou → `turn.completed`. Driver lançou `AbortError` → `turn.failed` com `code: 'cancelled'`. Qualquer outro erro → `turn.failed` com `code: 'driver_error'` e a mensagem do erro.
 4. Nada que aconteça dentro de um turno pode rejeitar uma promessa sem tratamento nem deixar a thread presa como "ativa".
 
-- [ ] **Step 1 (Claude):** testes + esqueleto `TODO Mateus`. Dois bots: `a` (`fake/rapido`) e `b` (`fake/caprichado`); store em diretório temporário; `delayMs: 0` salvo indicado.
+- [ ] **Step 1 (Claude):** testes + esqueleto `TODO`. Dois bots: `a` (`fake/fast`) e `b` (`fake/careful`); store em diretório temporário; `delayMs: 0` salvo indicado.
 
 ```ts
 test('turno feliz publica a sequência completa', …);
   // tipos no bus: user.message, turn.started, text.delta…, text.done, turn.usage, turn.completed
   // todos com o mesmo threadId; todos menos user.message com o mesmo turnId e botId 'a'
 test('o que está no store é igual ao que passou no bus, na mesma ordem', …);
-test('turn.started carrega engine e modelo do bot', …);                       // { engine: 'fake', model: 'rapido' }
+test('turn.started carrega engine e modelo do bot', …);                       // { engine: 'fake', model: 'fast' }
 test('sendMessage retorna antes de o turno terminar', …);                     // delayMs 20: ao retornar, ainda não há turn.completed
 test('bot desconhecido lança UnknownBotError e não grava nada', …);
 test('engine sem driver registrado lança UnknownBotError', …);
@@ -298,7 +299,7 @@ test('inscrito do bus que lança não derruba o turno', …);
 test('threadId inválido rejeita com InvalidThreadIdError', …);
 ```
 
-- [ ] **Step 2:** rodar → falhas `TODO Mateus`.
+- [ ] **Step 2:** rodar → falhas `TODO`.
 - [ ] **Step 3 (Mateus):** implementar.
 - [ ] **Step 4:** verde; Claude revisa.
 - [ ] **Step 5:** commit `feat(cookies-bot): harness de turnos`.
@@ -322,9 +323,9 @@ export function createApp(deps: { harness: Harness; bus: EventBus; token: string
 | `POST /turns/:id/cancel` | `200 { cancelled: boolean }` |
 | `GET /events` | SSE; cada evento `data: <json>\n\n`; comentário `: ping` a cada 15 s |
 
-Todas menos `/health` exigem `Authorization: Bearer <token>`; sem ele ou errado → `401`. CORS: só as origens de `allowedOrigins`, com o cabeçalho `Authorization` liberado. Erros respondem `{ error: string }` em português.
+Todas menos `/health` exigem `Authorization: Bearer <token>`; sem ele ou errado → `401`. CORS: só as origens de `allowedOrigins`, com o cabeçalho `Authorization` liberado. Erros respondem `{ error: string }`, onde `error` é um código estável em inglês (`unauthorized`, `invalid_body`, `invalid_thread_id`, `unknown_bot`, `turn_active`); quem traduz para a pessoa é a janela.
 
-`main.ts`: lê `COOKIES_TOKEN` (obrigatório; sai com código 1 e mensagem se faltar), `COOKIES_PORT` (padrão `0`), `COOKIES_ALLOWED_ORIGINS` (lista separada por vírgula), `COOKIES_HOME`. Monta bus, store, `FakeDriver` com `config/fake-script.json` e dois bots: `{ id: 'biscoito', nome: 'Biscoito', modelo: 'fake/rapido' }` e `{ id: 'migalha', nome: 'Migalha', modelo: 'fake/caprichado' }`. Escuta em `127.0.0.1` e imprime **uma linha** `COOKIES_LISTENING {"port":N}` no stdout. Em `SIGTERM`/`SIGINT`: para de aceitar, cancela turnos ativos, espera `harness.idle()`, sai com 0.
+`main.ts`: lê `COOKIES_TOKEN` (obrigatório; sai com código 1 e mensagem se faltar), `COOKIES_PORT` (padrão `0`), `COOKIES_ALLOWED_ORIGINS` (lista separada por vírgula), `COOKIES_HOME`. Monta bus, store, `FakeDriver` com `config/fake-script.json` e dois bots: `{ id: 'biscoito', name: 'Biscoito', model: 'fake/fast' }` e `{ id: 'migalha', name: 'Migalha', model: 'fake/careful' }`. Escuta em `127.0.0.1` e imprime **uma linha** `COOKIES_LISTENING {"port":N}` no stdout. Em `SIGTERM`/`SIGINT`: para de aceitar, cancela turnos ativos, espera `harness.idle()`, sai com 0.
 
 - [ ] **Step 1:** testes que falham, via `app.request(...)`:
 
@@ -396,7 +397,7 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState;  
 export function foldThread(threadId: string, events: CanonicalEvent[]): ThreadState;
 ```
 
-- [ ] **Step 1 (Claude):** testes + esqueleto `TODO Mateus`:
+- [ ] **Step 1 (Claude):** testes + esqueleto `TODO`:
 
 ```ts
 test('user.message vira mensagem de usuário done', …);
@@ -431,7 +432,7 @@ export function createApi(cfg: ApiConfig): {
   history(threadId: string): Promise<CanonicalEvent[]>;
   send(threadId: string, botId: string, text: string): Promise<{ turnId: string }>;
   cancel(turnId: string): Promise<boolean>;
-  subscribe(onEvent: (e: CanonicalEvent) => void, onStatus: (s: 'conectado' | 'reconectando') => void): () => void;
+  subscribe(onEvent: (e: CanonicalEvent) => void, onStatus: (s: 'connected' | 'reconnecting') => void): () => void;
 };
 export function parseSseChunk(buffer: string): { events: unknown[]; rest: string };
 ```
@@ -444,7 +445,7 @@ Tela (uma thread por bot, id `dm-<botId>`):
 
 ```
 ┌───────────────┬──────────────────────────────────────┐
-│ Cookies-Bot   │ Biscoito · fake/rapido               │
+│ Cookies-Bot   │ Biscoito · fake/fast               │
 │               ├──────────────────────────────────────┤
 │ ● Biscoito    │                       conta uma…  ▐ │
 │   Migalha     │ ▌Era uma vez um biscoito que…       │
@@ -459,6 +460,8 @@ Tela (uma thread por bot, id `dm-<botId>`):
 - Composer: Enter envia, Shift+Enter quebra linha; com turno ativo o botão vira **Parar** e chama `cancel`; texto vazio não envia; erro de envio (409, rede) aparece acima do campo e o texto digitado **não** se perde.
 - Rola para o fim a cada novo texto, exceto se o usuário subiu a rolagem.
 - Tema claro e escuro por `prefers-color-scheme`.
+- **Dois idiomas.** `web/src/i18n/pt.ts` e `web/src/i18n/en.ts` exportam o mesmo conjunto de chaves; `en.ts` é tipado por `typeof pt`, então chave faltando quebra o `typecheck`. `web/src/i18n/index.ts` exporta `type Lang = 'pt' | 'en'`, `detectLang(navigatorLanguage: string): Lang` (começa com `pt` → `'pt'`, qualquer outro → `'en'`) e `useT()`, que devolve `{ t, lang, setLang }`. Idioma inicial: o salvo em `localStorage` (`cookies.lang`), senão `detectLang(navigator.language)`. Seletor PT/EN no rodapé da barra lateral. Erros vindos do núcleo chegam como código (`turn_active`, `unknown_bot`, `invalid_body`) e a janela traduz; o núcleo não manda frase pronta.
+- Testes extras em `tests/web/i18n.test.ts`: `detectLang` para `pt-BR`, `pt`, `en-US`, `es` e string vazia; `pt` e `en` têm exatamente as mesmas chaves; nenhuma chave com texto vazio.
 
 - [ ] **Step 1:** instalar `react react-dom` e dev `vite @vitejs/plugin-react @types/react @types/react-dom jsdom @testing-library/react`. Vite com `root: 'web'`, saída em `dist/web`, `base: './'`.
 - [ ] **Step 2:** testes que falham:
