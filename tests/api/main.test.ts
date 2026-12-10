@@ -9,10 +9,10 @@ const entry = join(import.meta.dirname, '../../src/api/main.ts');
 let home: string;
 let child: ChildProcess | null = null;
 
-function start(env: Record<string, string>) {
+function start(env: Record<string, string>, stdin: 'ignore' | 'pipe' = 'ignore') {
   const proc = spawn(process.execPath, [entry], {
     env: { PATH: process.env.PATH ?? '', COOKIES_HOME: home, ...env },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [stdin, 'pipe', 'pipe'],
   });
   child = proc;
   let stdout = '';
@@ -106,6 +106,25 @@ describe('core process', () => {
     const onDisk = await readFile(join(home, 'threads', 'dm-biscoito.ndjson'), 'utf8');
     const last = JSON.parse(onDisk.trimEnd().split('\n').at(-1)!);
     expect(last).toMatchObject({ type: 'turn.failed', data: { code: 'cancelled' } });
+  }, 20_000);
+
+  test('with COOKIES_EXIT_WITH_PARENT it exits when its stdin closes, as when the shell dies', async () => {
+    const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0', COOKIES_EXIT_WITH_PARENT: '1' }, 'pipe');
+    await core.port;
+
+    core.proc.stdin!.end();
+
+    expect(await core.exited).toBe(0);
+  }, 20_000);
+
+  test('without COOKIES_EXIT_WITH_PARENT a closed stdin does not stop it', async () => {
+    const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0' }, 'pipe');
+    const port = await core.port;
+
+    core.proc.stdin!.end();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
   }, 20_000);
 
   test('a port that is not a number is rejected with code 1', async () => {

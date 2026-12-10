@@ -80,5 +80,14 @@ async function shutdown(): Promise<void> {
   process.exit(0);
 }
 
+// The shell keeps a pipe open to our stdin and never writes to it. If the
+// shell dies in any way, even killed outright, the pipe closes and we leave
+// too. Without this a crashed shell would leave the core running forever.
+if (process.env.COOKIES_EXIT_WITH_PARENT === '1') {
+  process.stdin.on('end', () => void shutdown());
+  process.stdin.on('error', () => void shutdown());
+  process.stdin.resume();
+}
+
 process.on('SIGTERM', () => void shutdown());
 process.on('SIGINT', () => void shutdown());
