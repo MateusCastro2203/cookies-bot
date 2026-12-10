@@ -2,123 +2,123 @@ import { describe, expect, test, vi } from 'vitest';
 import { EventBus } from '../../src/core/bus.ts';
 import { makeEvent } from '../../src/core/events.ts';
 
-const evento = (text = 'oi') =>
+const delta = (text = 'hi') =>
   makeEvent('text.delta', { threadId: 'dm-a', turnId: 't1', botId: 'a' }, { text });
 
 describe('EventBus', () => {
-  test('entrega a todos os inscritos, na ordem de inscrição', () => {
+  test('delivers to every subscriber, in subscription order', () => {
     const bus = new EventBus();
-    const ordem: string[] = [];
-    bus.subscribe(() => ordem.push('a'));
-    bus.subscribe(() => ordem.push('b'));
+    const order: string[] = [];
+    bus.subscribe(() => order.push('a'));
+    bus.subscribe(() => order.push('b'));
 
-    bus.publish(evento());
+    bus.publish(delta());
 
-    expect(ordem).toEqual(['a', 'b']);
+    expect(order).toEqual(['a', 'b']);
   });
 
-  test('cada inscrito recebe exatamente o evento publicado', () => {
+  test('each subscriber receives exactly the published event', () => {
     const bus = new EventBus();
-    const recebidos: unknown[] = [];
-    bus.subscribe((e) => recebidos.push(e));
-    const e1 = evento('um');
-    const e2 = evento('dois');
+    const received: unknown[] = [];
+    bus.subscribe((e) => received.push(e));
+    const first = delta('one');
+    const second = delta('two');
 
-    bus.publish(e1);
-    bus.publish(e2);
+    bus.publish(first);
+    bus.publish(second);
 
-    expect(recebidos).toEqual([e1, e2]);
+    expect(received).toEqual([first, second]);
   });
 
-  test('publicar sem inscritos não faz nada e não lança', () => {
+  test('publishing with no subscribers does nothing and does not throw', () => {
     const bus = new EventBus();
-    expect(() => bus.publish(evento())).not.toThrow();
+    expect(() => bus.publish(delta())).not.toThrow();
     expect(bus.listenerCount).toBe(0);
   });
 
-  test('cancelar a inscrição para de entregar e baixa listenerCount', () => {
+  test('unsubscribing stops delivery and lowers listenerCount', () => {
     const bus = new EventBus();
-    const fn = vi.fn();
-    const cancelar = bus.subscribe(fn);
+    const listener = vi.fn();
+    const unsubscribe = bus.subscribe(listener);
     expect(bus.listenerCount).toBe(1);
 
-    cancelar();
-    bus.publish(evento());
+    unsubscribe();
+    bus.publish(delta());
 
-    expect(fn).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
     expect(bus.listenerCount).toBe(0);
   });
 
-  test('inscrito que lança não impede os outros de receber', () => {
+  test('a subscriber that throws does not stop the others from receiving', () => {
     const bus = new EventBus();
-    const erroNoConsole = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const b = vi.fn();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const second = vi.fn();
     bus.subscribe(() => {
-      throw new Error('inscrito quebrado');
+      throw new Error('broken listener');
     });
-    bus.subscribe(b);
+    bus.subscribe(second);
 
-    expect(() => bus.publish(evento())).not.toThrow();
-    expect(b).toHaveBeenCalledTimes(1);
+    expect(() => bus.publish(delta())).not.toThrow();
+    expect(second).toHaveBeenCalledTimes(1);
 
-    erroNoConsole.mockRestore();
+    consoleError.mockRestore();
   });
 
-  test('cancelar durante a entrega não pula o inscrito seguinte', () => {
+  test('unsubscribing during delivery does not skip the next subscriber', () => {
     const bus = new EventBus();
-    const b = vi.fn();
-    const cancelarA = bus.subscribe(() => cancelarA());
-    bus.subscribe(b);
+    const second = vi.fn();
+    const unsubscribeFirst = bus.subscribe(() => unsubscribeFirst());
+    bus.subscribe(second);
 
-    bus.publish(evento());
+    bus.publish(delta());
 
-    expect(b).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
     expect(bus.listenerCount).toBe(1);
   });
 
-  test('quem se inscreve durante a entrega só recebe a partir do próximo evento', () => {
+  test('subscribing during delivery only receives from the next event on', () => {
     const bus = new EventBus();
-    const tardio = vi.fn();
-    let jaInscreveu = false;
+    const latecomer = vi.fn();
+    let alreadySubscribed = false;
     bus.subscribe(() => {
-      if (!jaInscreveu) {
-        jaInscreveu = true;
-        bus.subscribe(tardio);
+      if (!alreadySubscribed) {
+        alreadySubscribed = true;
+        bus.subscribe(latecomer);
       }
     });
 
-    bus.publish(evento('primeiro'));
-    expect(tardio).not.toHaveBeenCalled();
+    bus.publish(delta('first'));
+    expect(latecomer).not.toHaveBeenCalled();
 
-    bus.publish(evento('segundo'));
-    expect(tardio).toHaveBeenCalledTimes(1);
+    bus.publish(delta('second'));
+    expect(latecomer).toHaveBeenCalledTimes(1);
   });
 
-  test('cancelar duas vezes não quebra nem remove outro inscrito', () => {
+  test('unsubscribing twice neither breaks nor removes another subscriber', () => {
     const bus = new EventBus();
-    const b = vi.fn();
-    const cancelarA = bus.subscribe(() => {});
-    bus.subscribe(b);
+    const second = vi.fn();
+    const unsubscribeFirst = bus.subscribe(() => {});
+    bus.subscribe(second);
 
-    cancelarA();
-    cancelarA();
-    bus.publish(evento());
+    unsubscribeFirst();
+    unsubscribeFirst();
+    bus.publish(delta());
 
-    expect(b).toHaveBeenCalledTimes(1);
+    expect(second).toHaveBeenCalledTimes(1);
     expect(bus.listenerCount).toBe(1);
   });
 
-  test('a mesma função inscrita duas vezes conta como duas inscrições independentes', () => {
+  test('the same function subscribed twice counts as two independent subscriptions', () => {
     const bus = new EventBus();
-    const fn = vi.fn();
-    const cancelar1 = bus.subscribe(fn);
-    bus.subscribe(fn);
+    const listener = vi.fn();
+    const unsubscribeFirst = bus.subscribe(listener);
+    bus.subscribe(listener);
     expect(bus.listenerCount).toBe(2);
 
-    cancelar1();
-    bus.publish(evento());
+    unsubscribeFirst();
+    bus.publish(delta());
 
-    expect(fn).toHaveBeenCalledTimes(1);
+    expect(listener).toHaveBeenCalledTimes(1);
     expect(bus.listenerCount).toBe(1);
   });
 });
