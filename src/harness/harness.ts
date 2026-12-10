@@ -137,6 +137,11 @@ export class Harness {
     return true;
   }
 
+  /** Asks every running turn to stop. Used when the core shuts down. */
+  cancelAll(): void {
+    for (const turn of this.turns.values()) turn.controller.abort();
+  }
+
   /** Resolves once no turn is running. */
   async idle(): Promise<void> {
     while (this.turns.size > 0) {

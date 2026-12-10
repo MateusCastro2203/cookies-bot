@@ -1,0 +1,82 @@
+// Entry point of the core process.
+// The desktop shell starts this as a child process, reads the port from the
+// COOKIES_LISTENING line and talks to it over HTTP and SSE like any client.
+
+import type { Server } from 'node:http';
+import { join } from 'node:path';
+import { serve } from '@hono/node-server';
+import { EventBus } from '../core/bus.ts';
+import { resolveHome, ThreadStore } from '../core/store.ts';
+import { FakeDriver, loadFakeScript } from '../drivers/fake.ts';
+import { Harness, type BotConfig } from '../harness/harness.ts';
+import { createApp } from './server.ts';
+
+const SHUTDOWN_GRACE_MS = 3_000;
+
+/** Fixed until stage 4 brings the registry and bots created from the window. */
+const BOTS: BotConfig[] = [
+  { id: 'biscoito', name: 'Biscoito', instructions: 'You are Biscoito. Answer quickly.', model: 'fake/fast' },
+  { id: 'migalha', name: 'Migalha', instructions: 'You are Migalha. Answer carefully.', model: 'fake/careful' },
+];
+
+function fail(message: string): never {
+  console.error(`cookies-bot core: ${message}`);
+  process.exit(1);
+}
+
+function readPort(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return 0;
+  const port = Number(raw);
+  if (!Number.isInteger(port) || port < 0 || port > 65_535) {
+    fail(`COOKIES_PORT must be an integer between 0 and 65535, got ${JSON.stringify(raw)}`);
+  }
+  return port;
+}
+
+const token = process.env.COOKIES_TOKEN;
+if (!token) fail('COOKIES_TOKEN is required; the desktop shell generates one per launch');
+
+const port = readPort(process.env.COOKIES_PORT);
+const allowedOrigins = (process.env.COOKIES_ALLOWED_ORIGINS ?? '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
+const scriptPath =
+  process.env.COOKIES_FAKE_SCRIPT ?? join(import.meta.dirname, '../../config/fake-script.json');
+
+const bus = new EventBus();
+const store = new ThreadStore(resolveHome());
+const harness = new Harness({
+  bus,
+  store,
+  drivers: { fake: new FakeDriver(await loadFakeScript(scriptPath)) },
+  bots: BOTS,
+});
+const app = createApp({ harness, bus, token, allowedOrigins });
+
+// Loopback only: the core must never be reachable from another machine.
+const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, (info) => {
+  console.log(`COOKIES_LISTENING ${JSON.stringify({ port: info.port })}`);
+}) as Server;
+
+server.on('error', (error) => fail(`could not listen: ${error.message}`));
+
+let shuttingDown = false;
+async function shutdown(): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  const force = setTimeout(() => process.exit(0), SHUTDOWN_GRACE_MS);
+  force.unref();
+
+  server.close();
+  harness.cancelAll();
+  // Wait for the cancelled turns to write their turn.failed before leaving.
+  await harness.idle();
+  // Open SSE streams would keep the process alive forever.
+  server.closeAllConnections();
+  process.exit(0);
+}
+
+process.on('SIGTERM', () => void shutdown());
+process.on('SIGINT', () => void shutdown());

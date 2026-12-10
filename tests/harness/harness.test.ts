@@ -293,6 +293,19 @@ describe('Harness', () => {
     consoleError.mockRestore();
   });
 
+  test('cancelAll stops every running turn', async () => {
+    const harness = makeHarness(10);
+    await harness.sendMessage({ threadId: 'dm-a', botId: 'a', text: 'long one' });
+    await harness.sendMessage({ threadId: 'dm-b', botId: 'b', text: 'long two' });
+
+    harness.cancelAll();
+    await harness.idle();
+
+    const failed = seen.filter((e) => e.type === 'turn.failed');
+    expect(failed).toHaveLength(2);
+    expect(failed.every((e) => e.type === 'turn.failed' && e.data.code === 'cancelled')).toBe(true);
+  });
+
   test('listBots returns the configured bots', () => {
     expect(makeHarness().listBots()).toEqual(bots);
   });
