@@ -239,9 +239,9 @@ O Mateus falou de arquitetura e resultado; estas escolhas de implementação sã
 ## 8. Decidido pelo Mateus depois da primeira versão
 
 - **Nome do app: Cookies-Bot.** A pasta do código continua `bots/`.
-- **Quem escreve o código: misto.** Em cada etapa, eu escrevo os testes, o esqueleto, a casca
-  Electron e as telas. O Mateus escreve o miolo que carrega o conceito: a tradução do driver, a
-  dobra de eventos, o gateway, a regra do roteador. Eu reviso o que ele escreve.
+- **Quem escreve o código: o Claude escreve tudo e explica.** Decisão de 2026-12-10, no lugar
+  do modo misto do começo. O Claude escreve testes e código de cada etapa e explica cada peça;
+  o Mateus lê, pergunta e escreve as notas de cada etapa com as próprias palavras.
 
 ## 9. Em aberto
 
