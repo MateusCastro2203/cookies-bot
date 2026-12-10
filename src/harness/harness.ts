@@ -1,0 +1,201 @@
+// Harness: owns every turn.
+// A bot is configuration; a turn is a running process. The harness takes what
+// a driver emits, stamps it with thread/turn/bot, persists it, and only then
+// publishes it. Nothing else in the system starts or stops an engine.
+
+import { randomUUID } from 'node:crypto';
+import type { EventBus } from '../core/bus.ts';
+import {
+  makeEvent,
+  THREAD_ID_RE,
+  type CanonicalEvent,
+  type EventContext,
+} from '../core/events.ts';
+import { InvalidThreadIdError, type ThreadStore } from '../core/store.ts';
+import type { Driver, DriverOutput } from '../drivers/driver.ts';
+
+export type BotConfig = {
+  id: string;
+  name: string;
+  instructions: string;
+  /** `engine/model`, e.g. `fake/fast`. */
+  model: string;
+};
+
+export class UnknownBotError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnknownBotError';
+  }
+}
+
+export class TurnActiveError extends Error {
+  constructor(threadId: string) {
+    super(`thread ${threadId} already has an active turn`);
+    this.name = 'TurnActiveError';
+  }
+}
+
+type ActiveTurn = {
+  threadId: string;
+  controller: AbortController;
+  /** Settles when the turn is over. Never rejects. */
+  finished: Promise<void>;
+};
+
+type HarnessDeps = {
+  bus: EventBus;
+  store: ThreadStore;
+  drivers: Record<string, Driver>;
+  bots: BotConfig[];
+};
+
+function isAbort(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError';
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export class Harness {
+  private readonly bus: EventBus;
+  private readonly store: ThreadStore;
+  private readonly drivers: Record<string, Driver>;
+  private readonly bots: BotConfig[];
+  /** threadId -> turnId. A thread runs at most one turn at a time. */
+  private readonly activeByThread = new Map<string, string>();
+  private readonly turns = new Map<string, ActiveTurn>();
+
+  constructor(deps: HarnessDeps) {
+    this.bus = deps.bus;
+    this.store = deps.store;
+    this.drivers = deps.drivers;
+    this.bots = deps.bots;
+  }
+
+  listBots(): BotConfig[] {
+    return this.bots;
+  }
+
+  history(threadId: string): Promise<CanonicalEvent[]> {
+    return this.store.read(threadId);
+  }
+
+  /**
+   * Records the user message, starts the turn and returns. The rest of the
+   * turn runs in the background; follow it through the bus.
+   */
+  async sendMessage(input: { threadId: string; botId: string; text: string }): Promise<{ turnId: string }> {
+    const { threadId, botId, text } = input;
+    if (typeof threadId !== 'string' || !THREAD_ID_RE.test(threadId)) {
+      throw new InvalidThreadIdError(threadId);
+    }
+
+    const bot = this.bots.find((b) => b.id === botId);
+    if (!bot) throw new UnknownBotError(`unknown bot: ${botId}`);
+
+    const separator = bot.model.indexOf('/');
+    const engine = bot.model.slice(0, separator);
+    const model = bot.model.slice(separator + 1);
+    const driver = separator > 0 ? this.drivers[engine] : undefined;
+    if (!driver || model === '') {
+      throw new UnknownBotError(`bot ${botId} points to an engine that is not available: ${bot.model}`);
+    }
+
+    // Reserve the thread before the first await. Two sendMessage calls made in
+    // the same tick would otherwise both pass this check and start two turns.
+    if (this.activeByThread.has(threadId)) throw new TurnActiveError(threadId);
+    const turnId = randomUUID();
+    this.activeByThread.set(threadId, turnId);
+
+    const ctx: EventContext = { threadId, turnId, botId };
+    try {
+      await this.emit(makeEvent('user.message', { threadId, turnId: null, botId: null }, { text }));
+      await this.emit(makeEvent('turn.started', ctx, { engine, model }));
+    } catch (error) {
+      this.activeByThread.delete(threadId);
+      throw error;
+    }
+
+    const controller = new AbortController();
+    const finished = this.runTurn(driver, ctx, controller, {
+      prompt: text,
+      model,
+      systemPrompt: bot.instructions,
+    });
+    this.turns.set(turnId, { threadId, controller, finished });
+
+    return { turnId };
+  }
+
+  /** Asks a running turn to stop. Returns false if it does not exist or already ended. */
+  cancelTurn(turnId: string): boolean {
+    const turn = this.turns.get(turnId);
+    if (!turn) return false;
+    turn.controller.abort();
+    return true;
+  }
+
+  /** Resolves once no turn is running. */
+  async idle(): Promise<void> {
+    while (this.turns.size > 0) {
+      await Promise.all([...this.turns.values()].map((turn) => turn.finished));
+    }
+  }
+
+  /** Persist first, publish second: what a subscriber saw live is exactly what a replay returns. */
+  private async emit(event: CanonicalEvent): Promise<void> {
+    await this.store.append(event);
+    this.bus.publish(event);
+  }
+
+  private async runTurn(
+    driver: Driver,
+    ctx: EventContext,
+    controller: AbortController,
+    request: { prompt: string; model: string; systemPrompt: string },
+  ): Promise<void> {
+    try {
+      const outputs = driver.runTurn({
+        ...request,
+        mcpEndpoint: null,
+        sessionRef: null,
+        signal: controller.signal,
+      });
+      for await (const output of outputs) {
+        await this.emit(stamp(output, ctx));
+      }
+      await this.emit(makeEvent('turn.completed', ctx, {}));
+    } catch (error) {
+      const failed = makeEvent('turn.failed', ctx, {
+        code: isAbort(error) ? 'cancelled' : 'driver_error',
+        message: messageOf(error),
+      });
+      try {
+        await this.emit(failed);
+      } catch (persistError) {
+        // The disk is refusing writes. Subscribers must still learn the turn is
+        // over, otherwise the window would show it streaming forever.
+        console.error('harness: could not persist turn.failed', persistError);
+        this.bus.publish(failed);
+      }
+    } finally {
+      // Whatever happened, the thread is free again and the turn is forgotten.
+      if (ctx.turnId !== null) this.turns.delete(ctx.turnId);
+      if (this.activeByThread.get(ctx.threadId) === ctx.turnId) this.activeByThread.delete(ctx.threadId);
+    }
+  }
+}
+
+/** A driver output plus the context only the harness knows. */
+function stamp(output: DriverOutput, ctx: EventContext): CanonicalEvent {
+  switch (output.type) {
+    case 'text.delta':
+      return makeEvent('text.delta', ctx, output.data);
+    case 'text.done':
+      return makeEvent('text.done', ctx, output.data);
+    case 'turn.usage':
+      return makeEvent('turn.usage', ctx, output.data);
+  }
+}
