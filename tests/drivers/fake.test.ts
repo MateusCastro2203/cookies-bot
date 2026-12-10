@@ -6,156 +6,157 @@ import { FakeDriver, loadFakeScript, type FakeScript } from '../../src/drivers/f
 const script: FakeScript = {
   delayMs: 0,
   replies: [
-    { match: '^oi', chunks: ['Olá', ', ', 'tudo bem?'] },
-    { match: '^!erro', chunks: ['começando…'], error: 'falha roteirizada' },
-    { match: '^!seco', error: 'falha sem texto' },
-    { match: 'oi', chunks: ['não devia chegar aqui'] },
+    { match: '^hi', chunks: ['Hello', ', ', 'how are you?'] },
+    { match: '^!error', chunks: ['starting…'], error: 'scripted failure' },
+    { match: '^!dry', error: 'failure with no text' },
+    { match: 'hi', chunks: ['should never get here'] },
   ],
 };
 
-function entrada(prompt: string, extra: Partial<TurnInput> = {}): TurnInput {
+function turnInput(prompt: string, overrides: Partial<TurnInput> = {}): TurnInput {
   return {
     prompt,
-    model: 'rapido',
+    model: 'fast',
     systemPrompt: '',
     mcpEndpoint: null,
     sessionRef: null,
     signal: new AbortController().signal,
-    ...extra,
+    ...overrides,
   };
 }
 
-async function coletar(it: AsyncIterable<DriverOutput>) {
-  const saidas: DriverOutput[] = [];
-  let erro: unknown = null;
+async function collect(stream: AsyncIterable<DriverOutput>) {
+  const outputs: DriverOutput[] = [];
+  let error: unknown = null;
   try {
-    for await (const s of it) saidas.push(s);
+    for await (const output of stream) outputs.push(output);
   } catch (e) {
-    erro = e;
+    error = e;
   }
-  return { saidas, erro };
+  return { outputs, error };
 }
 
 describe('FakeDriver', () => {
-  test('emite deltas, depois done com o texto inteiro, depois usage', async () => {
-    const { saidas, erro } = await coletar(new FakeDriver(script).runTurn(entrada('oi, bot')));
+  test('emits deltas, then done with the whole text, then usage', async () => {
+    const { outputs, error } = await collect(new FakeDriver(script).runTurn(turnInput('hi, bot')));
 
-    expect(erro).toBeNull();
-    expect(saidas).toEqual([
-      { type: 'text.delta', data: { text: 'Olá' } },
+    expect(error).toBeNull();
+    expect(outputs).toEqual([
+      { type: 'text.delta', data: { text: 'Hello' } },
       { type: 'text.delta', data: { text: ', ' } },
-      { type: 'text.delta', data: { text: 'tudo bem?' } },
-      { type: 'text.done', data: { text: 'Olá, tudo bem?' } },
-      { type: 'turn.usage', data: { inputTokens: 2, outputTokens: 3 } },
+      { type: 'text.delta', data: { text: 'how are you?' } },
+      { type: 'text.done', data: { text: 'Hello, how are you?' } },
+      { type: 'turn.usage', data: { inputTokens: 2, outputTokens: 4 } },
     ]);
   });
 
-  test('a primeira resposta que casa vence', async () => {
-    const { saidas } = await coletar(new FakeDriver(script).runTurn(entrada('oi')));
-    expect(saidas.at(-2)).toEqual({ type: 'text.done', data: { text: 'Olá, tudo bem?' } });
+  test('the first matching reply wins', async () => {
+    const { outputs } = await collect(new FakeDriver(script).runTurn(turnInput('hi')));
+    expect(outputs.at(-2)).toEqual({ type: 'text.done', data: { text: 'Hello, how are you?' } });
   });
 
-  test('sem resposta roteirizada ecoa o prompt com o modelo, palavra por palavra', async () => {
-    const { saidas } = await coletar(new FakeDriver(script).runTurn(entrada('bom dia')));
+  test('with no scripted reply it echoes the prompt with the model, word by word', async () => {
+    const { outputs } = await collect(new FakeDriver(script).runTurn(turnInput('good morning')));
 
-    const deltas = saidas.filter((s) => s.type === 'text.delta').map((s) => s.data.text);
-    expect(deltas.join('')).toBe('[fake/rapido] bom dia');
+    const deltas = outputs.filter((o) => o.type === 'text.delta').map((o) => o.data.text);
+    expect(deltas.join('')).toBe('[fake/fast] good morning');
     expect(deltas.length).toBe(3);
-    expect(saidas.at(-2)).toEqual({ type: 'text.done', data: { text: '[fake/rapido] bom dia' } });
+    expect(outputs.at(-2)).toEqual({ type: 'text.done', data: { text: '[fake/fast] good morning' } });
   });
 
-  test('o eco usa o modelo recebido na entrada', async () => {
-    const { saidas } = await coletar(
-      new FakeDriver(script).runTurn(entrada('teste', { model: 'caprichado' })),
+  test('the echo uses the model given in the input', async () => {
+    const { outputs } = await collect(
+      new FakeDriver(script).runTurn(turnInput('test', { model: 'careful' })),
     );
-    expect(saidas.at(-2)).toEqual({ type: 'text.done', data: { text: '[fake/caprichado] teste' } });
+    expect(outputs.at(-2)).toEqual({ type: 'text.done', data: { text: '[fake/careful] test' } });
   });
 
-  test('entrada com error emite o primeiro pedaço e lança', async () => {
-    const { saidas, erro } = await coletar(new FakeDriver(script).runTurn(entrada('!erro agora')));
+  test('an entry with error emits the first chunk and throws', async () => {
+    const { outputs, error } = await collect(new FakeDriver(script).runTurn(turnInput('!error now')));
 
-    expect(saidas).toEqual([{ type: 'text.delta', data: { text: 'começando…' } }]);
-    expect(erro).toBeInstanceOf(Error);
-    expect((erro as Error).message).toBe('falha roteirizada');
+    expect(outputs).toEqual([{ type: 'text.delta', data: { text: 'starting…' } }]);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toBe('scripted failure');
   });
 
-  test('entrada com error e sem chunks lança sem emitir nada', async () => {
-    const { saidas, erro } = await coletar(new FakeDriver(script).runTurn(entrada('!seco')));
+  test('an entry with error and no chunks throws without emitting anything', async () => {
+    const { outputs, error } = await collect(new FakeDriver(script).runTurn(turnInput('!dry')));
 
-    expect(saidas).toEqual([]);
-    expect((erro as Error).message).toBe('falha sem texto');
+    expect(outputs).toEqual([]);
+    expect((error as Error).message).toBe('failure with no text');
   });
 
-  test('abortar no meio para a emissão e lança AbortError', async () => {
-    const longo: FakeScript = {
+  test('aborting midway stops the emission and throws AbortError', async () => {
+    const longScript: FakeScript = {
       delayMs: 5,
-      replies: [{ match: '.', chunks: Array.from({ length: 40 }, (_, i) => `p${i} `) }],
+      replies: [{ match: '.', chunks: Array.from({ length: 40 }, (_, i) => `c${i} `) }],
     };
-    const controle = new AbortController();
-    const saidas: DriverOutput[] = [];
-    let erro: unknown = null;
+    const controller = new AbortController();
+    const outputs: DriverOutput[] = [];
+    let error: unknown = null;
 
     try {
-      for await (const s of new FakeDriver(longo).runTurn(entrada('vai', { signal: controle.signal }))) {
-        saidas.push(s);
-        if (saidas.length === 2) controle.abort();
+      const stream = new FakeDriver(longScript).runTurn(turnInput('go', { signal: controller.signal }));
+      for await (const output of stream) {
+        outputs.push(output);
+        if (outputs.length === 2) controller.abort();
       }
     } catch (e) {
-      erro = e;
+      error = e;
     }
 
-    expect((erro as Error).name).toBe('AbortError');
-    expect(saidas.length).toBeLessThan(5);
-    expect(saidas.some((s) => s.type === 'text.done')).toBe(false);
+    expect((error as Error).name).toBe('AbortError');
+    expect(outputs.length).toBeLessThan(5);
+    expect(outputs.some((o) => o.type === 'text.done')).toBe(false);
   });
 
-  test('sinal já abortado lança AbortError sem emitir nada', async () => {
-    const controle = new AbortController();
-    controle.abort();
-    const { saidas, erro } = await coletar(
-      new FakeDriver(script).runTurn(entrada('oi', { signal: controle.signal })),
+  test('an already aborted signal throws AbortError without emitting anything', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const { outputs, error } = await collect(
+      new FakeDriver(script).runTurn(turnInput('hi', { signal: controller.signal })),
     );
 
-    expect(saidas).toEqual([]);
-    expect((erro as Error).name).toBe('AbortError');
+    expect(outputs).toEqual([]);
+    expect((error as Error).name).toBe('AbortError');
   });
 
-  test('probe diz instalado, logado e lista os dois modelos', async () => {
+  test('probe reports installed, logged in and lists both models', async () => {
     expect(await new FakeDriver(script).probe()).toEqual({
-      instalado: true,
-      logado: true,
-      modelos: ['rapido', 'caprichado'],
+      installed: true,
+      loggedIn: true,
+      models: ['fast', 'careful'],
     });
   });
 
-  test('id é fake', () => {
+  test('id is fake', () => {
     expect(new FakeDriver(script).id).toBe('fake');
   });
 
-  test('regex inválida no roteiro é recusada na construção', () => {
-    expect(() => new FakeDriver({ delayMs: 0, replies: [{ match: '(' , chunks: ['x'] }] })).toThrow();
+  test('an invalid regex in the script is rejected at construction', () => {
+    expect(() => new FakeDriver({ delayMs: 0, replies: [{ match: '(', chunks: ['x'] }] })).toThrow();
   });
 });
 
 describe('loadFakeScript', () => {
-  const caminho = join(import.meta.dirname, '../../config/fake-script.json');
+  const scriptPath = join(import.meta.dirname, '../../config/fake-script.json');
 
-  test('carrega o roteiro padrão do projeto', async () => {
-    const carregado = await loadFakeScript(caminho);
-    expect(carregado.delayMs).toBe(40);
-    expect(carregado.replies.length).toBeGreaterThanOrEqual(3);
+  test('loads the default project script', async () => {
+    const loaded = await loadFakeScript(scriptPath);
+    expect(loaded.delayMs).toBe(40);
+    expect(loaded.replies.length).toBeGreaterThanOrEqual(3);
   });
 
-  test('o roteiro padrão tem resposta longa para "conta" e erro para "!erro"', async () => {
-    const carregado = await loadFakeScript(caminho);
-    const conta = carregado.replies.find((r) => new RegExp(r.match).test('conta uma história'));
-    const erro = carregado.replies.find((r) => new RegExp(r.match).test('!erro'));
+  test('the default script has a long reply for "conta" and an error for "!erro"', async () => {
+    const loaded = await loadFakeScript(scriptPath);
+    const story = loaded.replies.find((r) => new RegExp(r.match).test('conta uma história'));
+    const failure = loaded.replies.find((r) => new RegExp(r.match).test('!erro'));
 
-    expect(conta?.chunks?.length).toBeGreaterThanOrEqual(30);
-    expect(erro).toMatchObject({ chunks: ['começando…'], error: 'falha roteirizada' });
+    expect(story?.chunks?.length).toBeGreaterThanOrEqual(30);
+    expect(failure).toMatchObject({ chunks: ['começando…'], error: 'falha roteirizada' });
   });
 
-  test('arquivo com formato errado é recusado', async () => {
+  test('a file with the wrong shape is rejected', async () => {
     await expect(loadFakeScript(join(import.meta.dirname, '../../package.json'))).rejects.toThrow();
   });
 });

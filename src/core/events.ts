@@ -1,11 +1,11 @@
-// Evento canônico: o único formato em que o núcleo descreve o que aconteceu.
-// Drivers traduzem o protocolo nativo de cada engine para isto; log, CLI e
-// janela consomem o mesmo fluxo.
+// Canonical event: the single format the core uses to describe what happened.
+// Drivers translate each engine's native protocol into this; the log, the CLI
+// and the window all consume the same stream.
 
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 
-/** Ids de thread viram nome de arquivo, então o formato é restrito de propósito. */
+/** Thread ids become file names, so the format is deliberately strict. */
 export const THREAD_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 const base = {
@@ -16,17 +16,17 @@ const base = {
   botId: z.string().min(1).nullable(),
 };
 
-const texto = z.strictObject({ text: z.string() });
+const textData = z.strictObject({ text: z.string() });
 
 const eventSchema = z.discriminatedUnion('type', [
-  z.strictObject({ ...base, type: z.literal('user.message'), data: texto }),
+  z.strictObject({ ...base, type: z.literal('user.message'), data: textData }),
   z.strictObject({
     ...base,
     type: z.literal('turn.started'),
     data: z.strictObject({ engine: z.string().min(1), model: z.string().min(1) }),
   }),
-  z.strictObject({ ...base, type: z.literal('text.delta'), data: texto }),
-  z.strictObject({ ...base, type: z.literal('text.done'), data: texto }),
+  z.strictObject({ ...base, type: z.literal('text.delta'), data: textData }),
+  z.strictObject({ ...base, type: z.literal('text.done'), data: textData }),
   z.strictObject({
     ...base,
     type: z.literal('turn.usage'),
@@ -68,10 +68,10 @@ export type EventData = {
 export type CanonicalEvent<T extends EventType = EventType> = {
   [K in T]: {
     id: string;
-    /** ISO 8601 em UTC. */
+    /** ISO 8601 in UTC. */
     ts: string;
     threadId: string;
-    /** null somente em `user.message`. */
+    /** null only for `user.message`. */
     turnId: string | null;
     botId: string | null;
     type: K;
@@ -85,7 +85,7 @@ export type EventContext = {
   botId: string | null;
 };
 
-/** Valida um valor desconhecido (linha de arquivo, corpo de rede). Lança se não for um evento. */
+/** Validates an unknown value (a file line, a network body). Throws if it is not an event. */
 export function parseEvent(raw: unknown): CanonicalEvent {
   return eventSchema.parse(raw) as CanonicalEvent;
 }

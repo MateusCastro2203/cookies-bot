@@ -1,6 +1,6 @@
-// Driver falso: responde conforme um roteiro, sem chamar modelo nenhum.
-// Serve para testar o núcleo de forma determinística e para ter um engine
-// sempre disponível enquanto os reais não estão ligados.
+// Fake driver: replies from a script, without calling any model.
+// It lets the core be tested deterministically and keeps one engine always
+// available while the real ones are not wired in yet.
 
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -10,10 +10,10 @@ const scriptSchema = z.strictObject({
   delayMs: z.number().int().nonnegative(),
   replies: z.array(
     z.strictObject({
-      /** Regex testada contra o prompt; a primeira entrada que casa vence. */
+      /** Regex tested against the prompt; the first matching entry wins. */
       match: z.string().min(1),
       chunks: z.array(z.string()).optional(),
-      /** Se presente, o turno falha com esta mensagem depois do primeiro pedaço. */
+      /** When present, the turn fails with this message after the first chunk. */
       error: z.string().optional(),
     }),
   ),
@@ -25,74 +25,74 @@ export async function loadFakeScript(path: string): Promise<FakeScript> {
   return scriptSchema.parse(JSON.parse(await readFile(path, 'utf8')));
 }
 
-function erroDeAbort(): DOMException {
-  return new DOMException('turno cancelado', 'AbortError');
+function abortError(): DOMException {
+  return new DOMException('turn cancelled', 'AbortError');
 }
 
-/** Espera `ms`, rejeitando com AbortError assim que o sinal abortar. */
-function esperar(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(erroDeAbort());
+/** Waits `ms`, rejecting with AbortError as soon as the signal aborts. */
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.reject(abortError());
   if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const aoAbortar = () => {
+    const onAbort = () => {
       clearTimeout(timer);
-      reject(erroDeAbort());
+      reject(abortError());
     };
     const timer = setTimeout(() => {
-      signal.removeEventListener('abort', aoAbortar);
+      signal.removeEventListener('abort', onAbort);
       resolve();
     }, ms);
-    signal.addEventListener('abort', aoAbortar, { once: true });
+    signal.addEventListener('abort', onAbort, { once: true });
   });
 }
 
-function contarPalavras(texto: string): number {
-  return texto.split(/\s+/).filter(Boolean).length;
+function countWords(text: string): number {
+  return text.split(/\s+/).filter(Boolean).length;
 }
 
 export class FakeDriver implements Driver {
   readonly id = 'fake';
   private readonly delayMs: number;
-  private readonly respostas: Array<{ regex: RegExp; chunks: string[]; error: string | null }>;
+  private readonly replies: Array<{ regex: RegExp; chunks: string[]; error: string | null }>;
 
   constructor(script: FakeScript) {
     this.delayMs = script.delayMs;
-    this.respostas = script.replies.map((r) => ({
-      regex: new RegExp(r.match),
-      chunks: r.chunks ?? [],
-      error: r.error ?? null,
+    this.replies = script.replies.map((reply) => ({
+      regex: new RegExp(reply.match),
+      chunks: reply.chunks ?? [],
+      error: reply.error ?? null,
     }));
   }
 
   async probe(): Promise<ProbeResult> {
-    return { instalado: true, logado: true, modelos: ['rapido', 'caprichado'] };
+    return { installed: true, loggedIn: true, models: ['fast', 'careful'] };
   }
 
   async *runTurn(input: TurnInput): AsyncGenerator<DriverOutput> {
     const { signal } = input;
-    if (signal.aborted) throw erroDeAbort();
+    if (signal.aborted) throw abortError();
 
-    const roteirizada = this.respostas.find((r) => r.regex.test(input.prompt));
-    const chunks = roteirizada
-      ? roteirizada.chunks
+    const scripted = this.replies.find((reply) => reply.regex.test(input.prompt));
+    const chunks = scripted
+      ? scripted.chunks
       : (`[fake/${input.model}] ${input.prompt}`.match(/\s*\S+/g) ?? []);
-    const erro = roteirizada?.error ?? null;
+    const error = scripted?.error ?? null;
 
-    let texto = '';
-    for (const [i, pedaco] of chunks.entries()) {
-      if (i > 0) await esperar(this.delayMs, signal);
-      if (signal.aborted) throw erroDeAbort();
-      texto += pedaco;
-      yield { type: 'text.delta', data: { text: pedaco } };
-      if (erro !== null) throw new Error(erro);
+    let text = '';
+    for (const [index, chunk] of chunks.entries()) {
+      if (index > 0) await sleep(this.delayMs, signal);
+      if (signal.aborted) throw abortError();
+      text += chunk;
+      yield { type: 'text.delta', data: { text: chunk } };
+      if (error !== null) throw new Error(error);
     }
-    if (erro !== null) throw new Error(erro);
-    if (signal.aborted) throw erroDeAbort();
+    if (error !== null) throw new Error(error);
+    if (signal.aborted) throw abortError();
 
-    yield { type: 'text.done', data: { text: texto } };
+    yield { type: 'text.done', data: { text } };
     yield {
       type: 'turn.usage',
-      data: { inputTokens: contarPalavras(input.prompt), outputTokens: contarPalavras(texto) },
+      data: { inputTokens: countWords(input.prompt), outputTokens: countWords(text) },
     };
   }
 }

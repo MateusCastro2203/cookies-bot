@@ -1,27 +1,27 @@
-// Contrato de driver: a única coisa que o núcleo sabe sobre um engine.
-// Cada engine (claude, codex, fake…) fala um protocolo próprio; o driver
-// traduz esse protocolo para DriverOutput. Nada fora do driver o conhece.
+// Driver contract: the only thing the core knows about an engine.
+// Each engine (claude, codex, fake…) speaks its own protocol; the driver
+// translates that protocol into DriverOutput. Nothing outside the driver knows it.
 
 export type ProbeResult = {
-  instalado: boolean;
-  logado: boolean;
-  modelos: string[];
+  installed: boolean;
+  loggedIn: boolean;
+  models: string[];
 };
 
 export type TurnInput = {
   prompt: string;
   model: string;
   systemPrompt: string;
-  /** Endereço do gateway MCP do núcleo (etapa 6). */
+  /** Address of the core's MCP gateway (stage 6). */
   mcpEndpoint: string | null;
-  /** Sessão nativa do engine para continuar a conversa (etapa 3). */
+  /** The engine's native session, used to continue a conversation (stage 3). */
   sessionRef: string | null;
   signal: AbortSignal;
 };
 
 /**
- * O que um driver emite. Não tem thread, turno nem bot: quem carimba o
- * contexto é o harness. Assim o driver não sabe em que conversa está.
+ * What a driver emits. It carries no thread, turn or bot: the harness stamps
+ * the context. That way the driver never knows which conversation it is in.
  */
 export type DriverOutput =
   | { type: 'text.delta'; data: { text: string } }
@@ -32,8 +32,8 @@ export interface Driver {
   readonly id: string;
   probe(): Promise<ProbeResult>;
   /**
-   * Terminar a iteração = turno completo. Lançar = turno falhou.
-   * Abortar `signal` deve fazer lançar um erro de nome `AbortError`.
+   * Finishing the iteration = turn completed. Throwing = turn failed.
+   * Aborting `signal` must make it throw an error named `AbortError`.
    */
   runTurn(input: TurnInput): AsyncIterable<DriverOutput>;
 }
