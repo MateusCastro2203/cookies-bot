@@ -306,6 +306,44 @@ describe('Harness', () => {
     expect(failed.every((e) => e.type === 'turn.failed' && e.data.code === 'cancelled')).toBe(true);
   });
 
+  test('recoverInterrupted closes a turn the previous run left open', async () => {
+    const first = makeHarness(10);
+    const { turnId } = await first.sendMessage({ threadId: 'dm-a', botId: 'a', text: 'long story' });
+    // Simulate a crash: what is on disk stops at whatever was written so far.
+    const onDisk = (await store.read('dm-a')).filter((e) => e.type !== 'turn.failed');
+    first.cancelAll();
+    await first.idle();
+    await rm(join(root, 'threads', 'dm-a.ndjson'));
+    for (const e of onDisk) await store.append(e);
+
+    const second = makeHarness();
+    expect(await second.recoverInterrupted()).toBe(1);
+
+    const last = (await store.read('dm-a')).at(-1)!;
+    expect(last).toMatchObject({ type: 'turn.failed', turnId, botId: 'a', data: { code: 'driver_error' } });
+  });
+
+  test('recoverInterrupted leaves finished threads alone and is safe to run twice', async () => {
+    const harness = makeHarness();
+    await harness.sendMessage({ threadId: 'dm-a', botId: 'a', text: 'hello' });
+    await harness.idle();
+    const before = await store.read('dm-a');
+
+    expect(await harness.recoverInterrupted()).toBe(0);
+    expect(await harness.recoverInterrupted()).toBe(0);
+    expect(await store.read('dm-a')).toEqual(before);
+  });
+
+  test('recoverInterrupted does not touch a turn that is running right now', async () => {
+    const harness = makeHarness(10);
+    await harness.sendMessage({ threadId: 'dm-a', botId: 'a', text: 'long story' });
+
+    expect(await harness.recoverInterrupted()).toBe(0);
+    await harness.idle();
+
+    expect(seen.at(-1)!.type).toBe('turn.completed');
+  });
+
   test('listBots returns the configured bots', () => {
     expect(makeHarness().listBots()).toEqual(bots);
   });

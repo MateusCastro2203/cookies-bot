@@ -11,6 +11,7 @@ import {
   type CanonicalEvent,
   type EventContext,
 } from '../core/events.ts';
+import { foldThread } from '../core/fold.ts';
 import { InvalidThreadIdError, type ThreadStore } from '../core/store.ts';
 import type { Driver, DriverOutput } from '../drivers/driver.ts';
 
@@ -135,6 +136,30 @@ export class Harness {
     if (!turn) return false;
     turn.controller.abort();
     return true;
+  }
+
+  /**
+   * Run once at startup. If the previous run died mid-turn, the history ends
+   * without turn.completed or turn.failed and the window would show that
+   * message streaming forever. This appends the missing ending.
+   * Returns how many turns were closed.
+   */
+  async recoverInterrupted(): Promise<number> {
+    let recovered = 0;
+    for (const threadId of await this.store.listThreads()) {
+      if (this.activeByThread.has(threadId)) continue;
+      const state = foldThread(threadId, await this.store.read(threadId));
+      const open = state.messages.find((m) => m.role === 'bot' && m.status === 'streaming');
+      if (!open) continue;
+      await this.emit(
+        makeEvent('turn.failed', { threadId, turnId: open.id, botId: open.botId }, {
+          code: 'driver_error',
+          message: 'the core stopped before this turn finished',
+        }),
+      );
+      recovered += 1;
+    }
+    return recovered;
   }
 
   /** Asks every running turn to stop. Used when the core shuts down. */

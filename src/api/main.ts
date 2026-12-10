@@ -52,6 +52,8 @@ const harness = new Harness({
   drivers: { fake: new FakeDriver(await loadFakeScript(scriptPath)) },
   bots: BOTS,
 });
+await harness.recoverInterrupted();
+
 const app = createApp({ harness, bus, token, allowedOrigins });
 
 // Loopback only: the core must never be reachable from another machine.

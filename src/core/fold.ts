@@ -1,0 +1,115 @@
+// Fold: turns a list of events into the state a screen can draw.
+// The state of a conversation is never stored; it is computed. The same pure
+// function runs over the history read from disk and over the live stream, so
+// both always agree.
+//
+// This file must stay free of Node imports: the window bundles it too.
+
+import type { CanonicalEvent } from './events.ts';
+
+export type Message = {
+  /** Id of the `user.message` event, or the turnId for a bot message. */
+  id: string;
+  role: 'user' | 'bot';
+  botId: string | null;
+  text: string;
+  status: 'streaming' | 'done' | 'failed' | 'cancelled';
+  error: string | null;
+  usage: { inputTokens: number; outputTokens: number } | null;
+};
+
+export type ThreadState = {
+  threadId: string;
+  messages: Message[];
+  activeTurnId: string | null;
+  /** Ids of every event already applied; makes folding the same event twice harmless. */
+  seenIds: ReadonlySet<string>;
+};
+
+export function emptyThread(threadId: string): ThreadState {
+  return { threadId, messages: [], activeTurnId: null, seenIds: new Set() };
+}
+
+/** Returns a new state with `change` applied to the still-streaming message of `turnId`. */
+function updateStreaming(
+  state: ThreadState,
+  turnId: string | null,
+  change: (message: Message) => Message,
+): Message[] | null {
+  const index = state.messages.findIndex(
+    (m) => m.role === 'bot' && m.id === turnId && m.status === 'streaming',
+  );
+  if (index < 0) return null;
+  const messages = state.messages.slice();
+  messages[index] = change(messages[index]!);
+  return messages;
+}
+
+/**
+ * Pure: never changes `state`. An event that does not apply (other thread,
+ * already seen, unknown or finished turn) returns the same object back.
+ */
+export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
+  if (e.threadId !== state.threadId || state.seenIds.has(e.id)) return state;
+
+  let messages: Message[] | null;
+  let activeTurnId = state.activeTurnId;
+
+  switch (e.type) {
+    case 'user.message':
+      messages = [
+        ...state.messages,
+        { id: e.id, role: 'user', botId: null, text: e.data.text, status: 'done', error: null, usage: null },
+      ];
+      break;
+
+    case 'turn.started':
+      if (e.turnId === null) return state;
+      messages = [
+        ...state.messages,
+        { id: e.turnId, role: 'bot', botId: e.botId, text: '', status: 'streaming', error: null, usage: null },
+      ];
+      activeTurnId = e.turnId;
+      break;
+
+    case 'text.delta':
+      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, text: m.text + e.data.text }));
+      break;
+
+    case 'text.done':
+      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, text: e.data.text }));
+      break;
+
+    case 'turn.usage':
+      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, usage: { ...e.data } }));
+      break;
+
+    case 'turn.completed':
+      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, status: 'done' }));
+      break;
+
+    case 'turn.failed':
+      messages = updateStreaming(state, e.turnId, (m) =>
+        e.data.code === 'cancelled'
+          ? { ...m, status: 'cancelled' }
+          : { ...m, status: 'failed', error: e.data.message },
+      );
+      break;
+  }
+
+  if (messages === null) return state;
+
+  const ended = e.type === 'turn.completed' || e.type === 'turn.failed';
+  if (ended && activeTurnId === e.turnId) activeTurnId = null;
+
+  return {
+    threadId: state.threadId,
+    messages,
+    activeTurnId,
+    seenIds: new Set(state.seenIds).add(e.id),
+  };
+}
+
+export function foldThread(threadId: string, events: CanonicalEvent[]): ThreadState {
+  return events.reduce(foldEvent, emptyThread(threadId));
+}
