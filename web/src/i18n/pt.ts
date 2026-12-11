@@ -69,6 +69,7 @@ export const pt = {
     bot_busy: 'Este bot está respondendo. Espere terminar para editar ou apagar.',
     bot_limit: 'Já existem 50 bots. Apague um para criar outro.',
     invalid_bot: 'Um dos campos não foi aceito. Confira e tente de novo.',
+    engine_unavailable: 'O engine ou modelo deste bot não está disponível. Abra Editar e escolha outro.',
     network: 'Não foi possível falar com o núcleo. Tentando reconectar.',
     generic: 'Algo deu errado. Tente de novo.',
   },

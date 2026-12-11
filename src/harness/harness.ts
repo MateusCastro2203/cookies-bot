@@ -25,6 +25,14 @@ export function fixedBots(bots: (Omit<BotConfig, 'mcpServers'> & { mcpServers?: 
   return { list: () => full, get: (id) => full.find((bot) => bot.id === id) ?? null };
 }
 
+/** The bot exists, but the engine or model it is configured with is not available here. */
+export class EngineUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EngineUnavailableError';
+  }
+}
+
 export class TurnActiveError extends Error {
   constructor(threadId: string) {
     super(`thread ${threadId} already has an active turn`);
@@ -63,8 +71,8 @@ export class Harness {
   private readonly drivers: Record<string, Driver>;
   private readonly bots: BotSource;
   private readonly mcpCatalog: Record<string, McpServerSpec>;
-  /** threadId -> turnId. A thread runs at most one turn at a time. */
-  private readonly activeByThread = new Map<string, string>();
+  /** threadId -> its turn. A thread runs at most one turn at a time. */
+  private readonly activeByThread = new Map<string, { turnId: string; botId: string }>();
   private readonly turns = new Map<string, ActiveTurn>();
   /** Last engine session per thread + bot + engine. Filled from disk once per thread, then kept current by emit. */
   private readonly sessions = new Map<string, { sessionRef: string; instructionsHash: string | null }>();
@@ -84,7 +92,9 @@ export class Harness {
 
   /** True while this bot has a turn running. Editing or deleting it then would pull the rug from under the turn. */
   isBotBusy(botId: string): boolean {
-    for (const turn of this.turns.values()) if (turn.botId === botId) return true;
+    // activeByThread, not turns: a thread is reserved as soon as a message is
+    // accepted, a moment before the turn itself is registered.
+    for (const active of this.activeByThread.values()) if (active.botId === botId) return true;
     return false;
   }
 
@@ -109,16 +119,16 @@ export class Harness {
     const separator = bot.model.indexOf('/');
     const engine = bot.model.slice(0, separator);
     const model = bot.model.slice(separator + 1);
-    const driver = separator > 0 ? this.drivers[engine] : undefined;
+    const driver = separator > 0 && Object.hasOwn(this.drivers, engine) ? this.drivers[engine] : undefined;
     if (!driver || model === '') {
-      throw new UnknownBotError(`bot ${botId} points to an engine that is not available: ${bot.model}`);
+      throw new EngineUnavailableError(`bot ${botId} points to an engine that is not available: ${bot.model}`);
     }
 
     // Reserve the thread before the first await. Two sendMessage calls made in
     // the same tick would otherwise both pass this check and start two turns.
     if (this.activeByThread.has(threadId)) throw new TurnActiveError(threadId);
     const turnId = randomUUID();
-    this.activeByThread.set(threadId, turnId);
+    this.activeByThread.set(threadId, { turnId, botId });
 
     const ctx: EventContext = { threadId, turnId, botId };
     try {
@@ -266,7 +276,7 @@ export class Harness {
     } finally {
       // Whatever happened, the thread is free again and the turn is forgotten.
       if (ctx.turnId !== null) this.turns.delete(ctx.turnId);
-      if (this.activeByThread.get(ctx.threadId) === ctx.turnId) this.activeByThread.delete(ctx.threadId);
+      if (this.activeByThread.get(ctx.threadId)?.turnId === ctx.turnId) this.activeByThread.delete(ctx.threadId);
     }
   }
 }

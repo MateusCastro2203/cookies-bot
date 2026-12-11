@@ -7,7 +7,7 @@ import type { CanonicalEvent } from '../../src/core/events.ts';
 import { InvalidThreadIdError, ThreadStore } from '../../src/core/store.ts';
 import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
 import { FakeDriver, type FakeScript } from '../../src/drivers/fake.ts';
-import { fixedBots, Harness, TurnActiveError, UnknownBotError, type BotConfig } from '../../src/harness/harness.ts';
+import { EngineUnavailableError, fixedBots, Harness, TurnActiveError, UnknownBotError, type BotConfig } from '../../src/harness/harness.ts';
 
 const bots: Omit<BotConfig, 'mcpServers'>[] = [
   { id: 'a', name: 'Bot A', instructions: 'be brief', model: 'fake/fast' },
@@ -148,10 +148,10 @@ describe('Harness', () => {
     expect(await store.read('dm-a')).toEqual([]);
   });
 
-  test('a bot whose engine has no registered driver throws UnknownBotError', async () => {
+  test('a bot whose engine has no registered driver throws EngineUnavailableError', async () => {
     const harness = makeHarness();
     await expect(harness.sendMessage({ threadId: 'dm-a', botId: 'ghost', text: 'hi' })).rejects.toBeInstanceOf(
-      UnknownBotError,
+      EngineUnavailableError,
     );
     expect(seen).toEqual([]);
   });

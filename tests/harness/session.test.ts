@@ -6,7 +6,7 @@ import { EventBus } from '../../src/core/bus.ts';
 import { makeEvent, type CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
 import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
-import { fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
+import { EngineUnavailableError, fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
 
 const bots: Omit<BotConfig, 'mcpServers'>[] = [
   { id: 'a', name: 'Bot A', instructions: '', model: 'eng/m' },
@@ -372,5 +372,34 @@ describe('Harness sessions and edited instructions', () => {
     const ref = seen.find((e) => e.type === 'session.ref')!;
     expect(ref.type === 'session.ref' && ref.data.instructionsHash).toMatch(/^[0-9a-f]{16}$/);
     expect(JSON.stringify(ref)).not.toContain('top secret');
+  });
+});
+
+describe('Harness: busy bots and missing engines', () => {
+  const quick: Driver = {
+    id: 'eng',
+    async probe() {
+      return { installed: true, loggedIn: true, models: ['m'] };
+    },
+    async *runTurn(): AsyncGenerator<DriverOutput> {
+      yield { type: 'text.done', data: { text: 'ok' } };
+    },
+  };
+
+  test('a bot is busy from the moment its message is accepted, not only once the turn is running', async () => {
+    const harness = new Harness({ bus, store, drivers: { eng: quick }, bots: fixedBots(bots) });
+    const sending = harness.sendMessage({ threadId: 'room', botId: 'a', text: 'hi' });
+    expect(harness.isBotBusy('a')).toBe(true);
+    expect(harness.isBotBusy('b')).toBe(false);
+    await sending;
+    await harness.idle();
+    expect(harness.isBotBusy('a')).toBe(false);
+  });
+
+  test.each(['gone/model', 'constructor/x', 'eng/', 'nomodel'])('a bot on %j fails with EngineUnavailableError and writes nothing', async (model) => {
+    const harness = new Harness({ bus, store, drivers: { eng: quick }, bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model }]) });
+    await expect(harness.sendMessage({ threadId: 'room', botId: 'a', text: 'hi' })).rejects.toBeInstanceOf(EngineUnavailableError);
+    expect(await store.read('room')).toEqual([]);
+    expect(harness.isBotBusy('a')).toBe(false);
   });
 });

@@ -14,7 +14,7 @@ import type { EventBus } from '../core/bus.ts';
 import type { CanonicalEvent } from '../core/events.ts';
 import { InvalidThreadIdError } from '../core/store.ts';
 import type { Driver, ProbeResult } from '../drivers/driver.ts';
-import { TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
+import { EngineUnavailableError, TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
 import type { McpServerEntry } from '../registry/mcp-catalog.ts';
 import { BotLimitError, InvalidBotError, type BotRegistry } from '../registry/registry.ts';
 
@@ -103,6 +103,12 @@ export function createApp(deps: AppDeps): Hono {
 
   app.get('/bots', (c) => c.json({ bots: harness.listBots() }));
 
+  // Runs inside the registry's queue, right before the change, so a turn that
+  // started while the request waited is still seen.
+  function refuseIfBusy(botId: string): void {
+    if (harness.isBotBusy(botId)) throw new BotBusyError();
+  }
+
   app.post('/bots', async (c) => {
     const body = botBody.safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: 'invalid_body' }, 400);
@@ -113,15 +119,13 @@ export function createApp(deps: AppDeps): Hono {
     const body = botBody.safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: 'invalid_body' }, 400);
     const id = c.req.param('id');
-    if (harness.isBotBusy(id)) throw new BotBusyError();
-    return c.json({ bot: await registry.update(id, body.data) });
+    return c.json({ bot: await registry.update(id, body.data, () => refuseIfBusy(id)) });
   });
 
   // The conversation stays on disk: deleting a bot only removes its configuration.
   app.delete('/bots/:id', async (c) => {
     const id = c.req.param('id');
-    if (harness.isBotBusy(id)) throw new BotBusyError();
-    await registry.remove(id);
+    await registry.remove(id, () => refuseIfBusy(id));
     return c.json({ deleted: true });
   });
 
@@ -207,6 +211,7 @@ export function createApp(deps: AppDeps): Hono {
     if (error instanceof UnknownBotError) return c.json({ error: 'unknown_bot' }, 404);
     if (error instanceof TurnActiveError) return c.json({ error: 'turn_active' }, 409);
     if (error instanceof InvalidBotError) return c.json({ error: 'invalid_bot', field: error.field }, 400);
+    if (error instanceof EngineUnavailableError) return c.json({ error: 'engine_unavailable' }, 409);
     if (error instanceof BotBusyError) return c.json({ error: 'bot_busy' }, 409);
     if (error instanceof BotLimitError) return c.json({ error: 'bot_limit' }, 409);
     console.error('api: unexpected error', error);

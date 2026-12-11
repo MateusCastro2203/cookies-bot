@@ -68,6 +68,7 @@ export const en: Dict = {
     bot_busy: 'This bot is answering. Wait for it to finish before editing or deleting.',
     bot_limit: 'There are already 50 bots. Delete one to create another.',
     invalid_bot: 'One of the fields was not accepted. Check and try again.',
+    engine_unavailable: 'This bot\'s engine or model is not available. Open Edit and choose another.',
     network: 'Could not reach the core. Trying to reconnect.',
     generic: 'Something went wrong. Try again.',
   },

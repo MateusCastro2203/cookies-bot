@@ -35,7 +35,7 @@ describe('BotRegistry.open', () => {
   test('a missing file is created with the defaults', async () => {
     const registry = await open();
     expect(registry.list()).toEqual(defaults);
-    expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual({ version: 1, bots: defaults });
+    expect(JSON.parse(await readFile(file(), 'utf8'))).toEqual({ version: 1, bots: defaults, retiredIds: [] });
   });
 
   test('an existing file wins over the defaults', async () => {
@@ -153,6 +153,41 @@ describe('BotRegistry create, update, remove', () => {
     await registry.remove('biscoito');
     await registry.remove('farelo');
     expect((await open()).list()).toEqual([]);
+  });
+
+  test('the id of a deleted bot is never given to another bot, even after reopening', async () => {
+    const registry = await open();
+    expect((await registry.create({ ...valid, name: 'Teste' })).id).toBe('teste');
+    await registry.remove('teste');
+
+    expect((await registry.create({ ...valid, name: 'Teste' })).id).toBe('teste-2');
+    await registry.remove('teste-2');
+
+    const reopened = await open();
+    expect((await reopened.create({ ...valid, name: 'Teste' })).id).toBe('teste-3');
+    expect(JSON.parse(await readFile(file(), 'utf8')).retiredIds).toEqual(['teste', 'teste-2']);
+  });
+
+  test('a file written before retired ids existed still opens', async () => {
+    await writeFile(file(), JSON.stringify({ version: 1, bots: defaults }));
+    const registry = await open();
+    await registry.remove('farelo');
+    expect((await registry.create({ ...valid, name: 'Farelo' })).id).toBe('farelo-2');
+  });
+
+  test('update and remove run a last-moment check and change nothing when it throws', async () => {
+    const registry = await open();
+    const refuse = () => {
+      throw new Error('busy');
+    };
+    await expect(registry.update('biscoito', valid, refuse)).rejects.toThrow('busy');
+    await expect(registry.remove('biscoito', refuse)).rejects.toThrow('busy');
+    expect((await open()).list()).toEqual(defaults);
+    await expect(registry.remove('biscoito', () => {})).resolves.toBeUndefined();
+  });
+
+  test.each(['constructor/x', '__proto__/x', 'toString/x'])('the model %j is refused as invalid, not as a crash', async (model) => {
+    await expect((await open()).create({ ...valid, model })).rejects.toBeInstanceOf(InvalidBotError);
   });
 
   test('at most 50 bots', async () => {

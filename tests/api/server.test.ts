@@ -480,3 +480,22 @@ describe('engines and MCP servers', () => {
     expect(text).not.toContain('secret');
   });
 });
+
+describe('review fixes: races and missing engines', () => {
+  test('a delete racing a message that is being accepted is refused', async () => {
+    // The message is accepted but its turn is not registered yet: not awaited on purpose.
+    const sending = harness.sendMessage({ threadId: 'dm-a', botId: 'a', text: 'hi' });
+    const deleted = await app.request('/bots/a', { method: 'DELETE', headers: auth });
+    await sending;
+    expect(deleted.status).toBe(409);
+    expect(await deleted.json()).toEqual({ error: 'bot_busy' });
+    expect(registry.get('a')).not.toBeNull();
+  });
+
+  test('a message to a bot whose engine is gone → 409 engine_unavailable, not unknown_bot', async () => {
+    await build(0, [{ id: 'old', name: 'Old', instructions: '', model: 'gone/model', mcpServers: [] }]);
+    const res = await post('/threads/dm-old/messages', { botId: 'old', text: 'hi' });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'engine_unavailable' });
+  });
+});

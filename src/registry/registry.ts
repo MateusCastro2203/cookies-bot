@@ -55,6 +55,8 @@ export const MAX_BOTS = 50;
 export const MAX_NAME_CHARS = 40;
 export const MAX_INSTRUCTIONS_CHARS = 20_000;
 const BOT_ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+/** Ids of deleted bots that are remembered so they are not handed out again. */
+const MAX_RETIRED_IDS = 1_000;
 
 /** Shape only. Whether the engine or the servers still exist is not checked when reading. */
 const fileSchema = z.strictObject({
@@ -71,6 +73,7 @@ const fileSchema = z.strictObject({
     )
     .max(MAX_BOTS)
     .refine((bots) => new Set(bots.map((bot) => bot.id)).size === bots.length, 'duplicate bot id'),
+  retiredIds: z.array(z.string().regex(BOT_ID_RE)).max(MAX_RETIRED_IDS).default([]),
 });
 
 const copy = (bot: BotConfig): BotConfig => ({ ...bot, mcpServers: [...bot.mcpServers] });
@@ -100,14 +103,20 @@ type OpenOptions = {
 
 export class BotRegistry implements BotSource {
   private bots: BotConfig[];
+  /**
+   * Ids of deleted bots. A deleted bot's conversation stays on disk under its
+   * id; a new bot with the same id would open showing that conversation.
+   */
+  private retiredIds: string[];
   private readonly file: string;
   private readonly engines: () => Record<string, string[]>;
   private readonly mcpServers: ReadonlySet<string>;
   /** Changes run one at a time, each one validated against the result of the previous. */
   private queue: Promise<unknown> = Promise.resolve();
 
-  private constructor(bots: BotConfig[], options: OpenOptions) {
+  private constructor(bots: BotConfig[], retiredIds: string[], options: OpenOptions) {
     this.bots = bots;
+    this.retiredIds = retiredIds;
     this.file = options.file;
     this.engines = options.engines;
     this.mcpServers = new Set(options.mcpServers);
@@ -123,7 +132,8 @@ export class BotRegistry implements BotSource {
 
     if (raw !== null) {
       try {
-        return new BotRegistry(fileSchema.parse(JSON.parse(raw)).bots, options);
+        const parsed = fileSchema.parse(JSON.parse(raw));
+        return new BotRegistry(parsed.bots, parsed.retiredIds, options);
       } catch (error) {
         // Never overwrite in silence something a person may have edited by hand.
         const aside = `${options.file}.broken`;
@@ -132,9 +142,9 @@ export class BotRegistry implements BotSource {
       }
     }
 
-    const registry = new BotRegistry(options.defaults.map(copy), options);
+    const registry = new BotRegistry(options.defaults.map(copy), [], options);
     await mkdir(dirname(options.file), { recursive: true });
-    await registry.save(registry.bots);
+    await registry.save(registry.bots, registry.retiredIds);
     return registry;
   }
 
@@ -155,18 +165,25 @@ export class BotRegistry implements BotSource {
     });
   }
 
-  update(id: string, input: BotInput): Promise<BotConfig> {
+  /** `check` runs right before the change is computed; if it throws, nothing changes. */
+  update(id: string, input: BotInput, check?: () => void): Promise<BotConfig> {
     return this.change(() => {
       if (!this.bots.some((b) => b.id === id)) throw new UnknownBotError(`unknown bot: ${id}`);
+      check?.();
       const bot: BotConfig = { id, ...this.validate(input, id) };
       return { bots: this.bots.map((b) => (b.id === id ? bot : b)), result: bot };
     });
   }
 
-  remove(id: string): Promise<void> {
+  remove(id: string, check?: () => void): Promise<void> {
     return this.change(() => {
       if (!this.bots.some((b) => b.id === id)) throw new UnknownBotError(`unknown bot: ${id}`);
-      return { bots: this.bots.filter((b) => b.id !== id), result: undefined };
+      check?.();
+      return {
+        bots: this.bots.filter((b) => b.id !== id),
+        retiredIds: [...this.retiredIds, id].slice(-MAX_RETIRED_IDS),
+        result: undefined,
+      };
     });
   }
 
@@ -185,7 +202,9 @@ export class BotRegistry implements BotSource {
     }
 
     const separator = typeof input.model === 'string' ? input.model.indexOf('/') : -1;
-    const models = separator > 0 ? this.engines()[input.model.slice(0, separator)] : undefined;
+    const engines = this.engines();
+    const engine = separator > 0 ? input.model.slice(0, separator) : '';
+    const models = Object.hasOwn(engines, engine) ? engines[engine] : undefined;
     if (!models || !models.includes(input.model.slice(separator + 1))) {
       throw new InvalidBotError('model', `unknown engine or model: ${String(input.model)}`);
     }
@@ -204,7 +223,7 @@ export class BotRegistry implements BotSource {
 
   private freeId(name: string): string {
     const base = slugify(typeof name === 'string' ? name : '');
-    const taken = new Set(this.bots.map((b) => b.id));
+    const taken = new Set([...this.bots.map((b) => b.id), ...this.retiredIds]);
     if (!taken.has(base)) return base;
     for (let n = 2; ; n += 1) {
       const suffix = `-${n}`;
@@ -214,11 +233,12 @@ export class BotRegistry implements BotSource {
   }
 
   /** Runs one change after the previous finished. Memory changes only once the file is written. */
-  private change<T>(compute: () => { bots: BotConfig[]; result: T }): Promise<T> {
+  private change<T>(compute: () => { bots: BotConfig[]; retiredIds?: string[]; result: T }): Promise<T> {
     const run = this.queue.then(async () => {
-      const { bots, result } = compute();
-      await this.save(bots);
+      const { bots, retiredIds = this.retiredIds, result } = compute();
+      await this.save(bots, retiredIds);
       this.bots = bots;
+      this.retiredIds = retiredIds;
       return (result === undefined ? result : copy(result as BotConfig)) as T;
     });
     this.queue = run.catch(() => {});
@@ -226,10 +246,10 @@ export class BotRegistry implements BotSource {
   }
 
   /** Write to a temporary file, then rename over the real one: a crash never leaves half a file. */
-  private async save(bots: BotConfig[]): Promise<void> {
+  private async save(bots: BotConfig[], retiredIds: string[]): Promise<void> {
     const temporary = `${this.file}.${process.pid}.tmp`;
     try {
-      await writeFile(temporary, `${JSON.stringify({ version: 1, bots }, null, 2)}\n`);
+      await writeFile(temporary, `${JSON.stringify({ version: 1, bots, retiredIds }, null, 2)}\n`);
       await rename(temporary, this.file);
     } catch (error) {
       await unlink(temporary).catch(() => {});
