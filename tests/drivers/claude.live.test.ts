@@ -25,7 +25,7 @@ describe.skipIf(process.env.COOKIES_LIVE !== '1')('ClaudeDriver against the real
     prompt,
     model: 'haiku',
     systemPrompt: 'You are a test bot. Follow instructions exactly and be brief.',
-    mcpEndpoint: null,
+    mcpServers: [], mcpEndpoint: null,
     sessionRef,
     signal,
   });

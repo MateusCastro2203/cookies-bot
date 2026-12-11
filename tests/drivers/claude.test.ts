@@ -183,7 +183,7 @@ describe('ClaudeDriver process', () => {
   }
 
   function turn(overrides: Partial<TurnInput> = {}): TurnInput {
-    return { prompt: 'hi', model: 'haiku', systemPrompt: 'be brief', mcpEndpoint: null, sessionRef: null, signal: controller.signal, ...overrides };
+    return { prompt: 'hi', model: 'haiku', systemPrompt: 'be brief', mcpServers: [], mcpEndpoint: null, sessionRef: null, signal: controller.signal, ...overrides };
   }
 
   async function collect(driver: ClaudeDriver, input: TurnInput): Promise<DriverOutput[]> {

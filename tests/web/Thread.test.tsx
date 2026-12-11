@@ -13,7 +13,7 @@ function failedThread(error: string): ThreadState {
     threadId: 'dm-biscoito',
     activeTurnId: null,
     seenIds: new Set(),
-    messages: [{ id: 't1', role: 'bot', botId: 'biscoito', text: '', status: 'failed', error, usage: null }],
+    messages: [{ id: 't1', role: 'bot', botId: 'biscoito', text: '', status: 'failed', error, usage: null, tools: [] }],
   };
 }
 

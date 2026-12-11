@@ -32,7 +32,7 @@ describe('foldEvent', () => {
   test('user.message becomes a finished user message', () => {
     const e = userMessage('hello');
     expect(fold([e]).messages).toEqual([
-      { id: e.id, role: 'user', botId: null, text: 'hello', status: 'done', error: null, usage: null },
+      { id: e.id, role: 'user', botId: null, text: 'hello', status: 'done', error: null, usage: null, tools: [] },
     ]);
   });
 
@@ -46,6 +46,7 @@ describe('foldEvent', () => {
       status: 'streaming',
       error: null,
       usage: null,
+      tools: [],
     });
     expect(state.activeTurnId).toBe('t1');
   });

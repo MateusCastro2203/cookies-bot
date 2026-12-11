@@ -224,6 +224,7 @@ export class Harness {
     try {
       const outputs = driver.runTurn({
         ...turn,
+        mcpServers: [],
         mcpEndpoint: null,
         sessionRef: await this.lastSessionRef(ctx, engine),
         signal: controller.signal,
@@ -266,6 +267,10 @@ function stamp(output: DriverOutput, ctx: EventContext, engine: string): Canonic
       return makeEvent('text.done', ctx, output.data);
     case 'turn.usage':
       return makeEvent('turn.usage', ctx, output.data);
+    case 'tool.requested':
+      return makeEvent('tool.requested', ctx, output.data);
+    case 'tool.result':
+      return makeEvent('tool.result', ctx, output.data);
     case 'session.ref':
       return makeEvent('session.ref', ctx, { engine, sessionRef: output.data.sessionRef });
   }

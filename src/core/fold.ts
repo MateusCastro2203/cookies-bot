@@ -7,6 +7,8 @@
 
 import type { CanonicalEvent } from './events.ts';
 
+export type ToolCall = { id: string; name: string; status: 'running' | 'ok' | 'error' };
+
 export type Message = {
   /** Id of the `user.message` event, or the turnId for a bot message. */
   id: string;
@@ -16,6 +18,8 @@ export type Message = {
   status: 'streaming' | 'done' | 'failed' | 'cancelled';
   error: string | null;
   usage: { inputTokens: number; outputTokens: number } | null;
+  /** Tools the bot called during this message, in order. Always empty for a user message. */
+  tools: ToolCall[];
 };
 
 export type ThreadState = {
@@ -45,6 +49,13 @@ function updateStreaming(
   return messages;
 }
 
+/** A turn that ended cannot have a tool still running: whatever had no result did not finish. */
+function closeTools(tools: ToolCall[]): ToolCall[] {
+  return tools.some((t) => t.status === 'running')
+    ? tools.map((t) => (t.status === 'running' ? { ...t, status: 'error' } : t))
+    : tools;
+}
+
 /**
  * Pure: never changes `state`. An event that does not apply (other thread,
  * already seen, unknown or finished turn) returns the same object back.
@@ -59,7 +70,7 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
     case 'user.message':
       messages = [
         ...state.messages,
-        { id: e.id, role: 'user', botId: null, text: e.data.text, status: 'done', error: null, usage: null },
+        { id: e.id, role: 'user', botId: null, text: e.data.text, status: 'done', error: null, usage: null, tools: [] },
       ];
       break;
 
@@ -67,7 +78,7 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
       if (e.turnId === null) return state;
       messages = [
         ...state.messages,
-        { id: e.turnId, role: 'bot', botId: e.botId, text: '', status: 'streaming', error: null, usage: null },
+        { id: e.turnId, role: 'bot', botId: e.botId, text: '', status: 'streaming', error: null, usage: null, tools: [] },
       ];
       activeTurnId = e.turnId;
       break;
@@ -85,16 +96,37 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
       break;
 
     case 'turn.completed':
-      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, status: 'done' }));
+      messages = updateStreaming(state, e.turnId, (m) => ({ ...m, status: 'done', tools: closeTools(m.tools) }));
       break;
 
     case 'turn.failed':
       messages = updateStreaming(state, e.turnId, (m) =>
         e.data.code === 'cancelled'
-          ? { ...m, status: 'cancelled' }
-          : { ...m, status: 'failed', error: e.data.message },
+          ? { ...m, status: 'cancelled', tools: closeTools(m.tools) }
+          : { ...m, status: 'failed', error: e.data.message, tools: closeTools(m.tools) },
       );
       break;
+
+    case 'tool.requested': {
+      const { toolId, name } = e.data;
+      messages = updateStreaming(state, e.turnId, (m) =>
+        m.tools.some((t) => t.id === toolId) ? m : { ...m, tools: [...m.tools, { id: toolId, name, status: 'running' }] },
+      );
+      break;
+    }
+
+    case 'tool.result': {
+      const { toolId, ok } = e.data;
+      const known = state.messages.some(
+        (m) => m.id === e.turnId && m.status === 'streaming' && m.tools.some((t) => t.id === toolId),
+      );
+      if (!known) return state;
+      messages = updateStreaming(state, e.turnId, (m) => ({
+        ...m,
+        tools: m.tools.map((t) => (t.id === toolId ? { ...t, status: ok ? 'ok' : 'error' } : t)),
+      }));
+      break;
+    }
 
     case 'session.ref':
       // Bookkeeping for the harness; nothing on screen changes.

@@ -18,6 +18,11 @@ const base = {
 
 const textData = z.strictObject({ text: z.string() });
 
+/** Limits for tool events. Drivers cut what they emit to fit. */
+export const TOOL_ID_MAX_CHARS = 200;
+export const TOOL_INPUT_MAX_CHARS = 2_000;
+export const TOOL_PREVIEW_MAX_CHARS = 500;
+
 const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({ ...base, type: z.literal('user.message'), data: textData }),
   z.strictObject({
@@ -49,6 +54,24 @@ const eventSchema = z.discriminatedUnion('type', [
     type: z.literal('session.ref'),
     data: z.strictObject({ engine: z.string().min(1), sessionRef: z.string().min(1).max(200) }),
   }),
+  z.strictObject({
+    ...base,
+    type: z.literal('tool.requested'),
+    data: z.strictObject({
+      toolId: z.string().min(1).max(TOOL_ID_MAX_CHARS),
+      name: z.string().min(1).max(TOOL_ID_MAX_CHARS),
+      input: z.string().max(TOOL_INPUT_MAX_CHARS),
+    }),
+  }),
+  z.strictObject({
+    ...base,
+    type: z.literal('tool.result'),
+    data: z.strictObject({
+      toolId: z.string().min(1).max(TOOL_ID_MAX_CHARS),
+      ok: z.boolean(),
+      preview: z.string().max(TOOL_PREVIEW_MAX_CHARS),
+    }),
+  }),
 ]);
 
 export type EventType =
@@ -59,7 +82,9 @@ export type EventType =
   | 'turn.usage'
   | 'turn.completed'
   | 'turn.failed'
-  | 'session.ref';
+  | 'session.ref'
+  | 'tool.requested'
+  | 'tool.result';
 
 export type EventData = {
   'user.message': { text: string };
@@ -71,6 +96,10 @@ export type EventData = {
   'turn.failed': { code: 'cancelled' | 'driver_error'; message: string };
   /** The engine's own conversation id, kept so a later turn can continue it. */
   'session.ref': { engine: string; sessionRef: string };
+  /** `input` is the tool's arguments as JSON text, possibly cut short. */
+  'tool.requested': { toolId: string; name: string; input: string };
+  /** `preview` is the beginning of what the tool returned. */
+  'tool.result': { toolId: string; ok: boolean; preview: string };
 };
 
 export type CanonicalEvent<T extends EventType = EventType> = {

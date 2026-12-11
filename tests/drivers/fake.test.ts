@@ -18,7 +18,7 @@ function turnInput(prompt: string, overrides: Partial<TurnInput> = {}): TurnInpu
     prompt,
     model: 'fast',
     systemPrompt: '',
-    mcpEndpoint: null,
+    mcpServers: [], mcpEndpoint: null,
     sessionRef: null,
     signal: new AbortController().signal,
     ...overrides,
