@@ -1,0 +1,11 @@
+{
+  "notes": {
+    "description": {
+      "pt": "Lê as notas de exemplo (somente leitura).",
+      "en": "Reads the sample notes (read-only)."
+    },
+    "command": "node",
+    "args": ["mcp-servers/notes.mjs"],
+    "env": { "NOTES_DIR": "config/notes-sample" }
+  }
+}
