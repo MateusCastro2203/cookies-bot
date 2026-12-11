@@ -69,6 +69,14 @@ export class Connectors implements ConnectorPool {
     return { text, isError: result.isError === true };
   }
 
+  async recycle(server: string): Promise<void> {
+    const pending = this.live.get(server);
+    if (!pending) return;
+    this.live.delete(server);
+    const live = await pending.catch(() => null);
+    if (live) await this.shutDown(live);
+  }
+
   /** Stops every server process and waits until they are gone. */
   async stop(): Promise<void> {
     this.stopped = true;

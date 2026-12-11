@@ -176,11 +176,13 @@ describe('FakeDriver calling tools through the gateway', () => {
   };
   let close: (() => void) | null = null;
   let called: { name: string; args: unknown }[] = [];
+  let lists = 0;
 
   afterEach(() => {
     close?.();
     close = null;
     called = [];
+    lists = 0;
   });
 
   async function gateway() {
@@ -190,7 +192,10 @@ describe('FakeDriver calling tools through the gateway', () => {
     mountGateway(app, {
       tokens,
       gateway: {
-        listTools: async () => [],
+        listTools: async () => {
+          lists += 1;
+          return [];
+        },
         async callTool(_grant, name, args) {
           called.push({ name, args });
           return name === 'broken' ? { text: 'it broke', isError: true } : { text: `result of ${name}`, isError: false };
@@ -215,6 +220,13 @@ describe('FakeDriver calling tools through the gateway', () => {
     expect(called).toEqual([{ name: 'notes__list_notes', args: {} }]);
     expect(textOf(outputs)).toBe('Notes:\n[notes__list_notes] result of notes__list_notes');
     expect(outputs.at(-1)!.type).toBe('turn.usage');
+  });
+
+  test('like a real engine, it lists the tools once at the start of every turn, even one without calls', async () => {
+    const { url, token } = await gateway();
+    await collect(new FakeDriver(withCalls).runTurn(turnInput('anything', { mcpEndpoint: { url, token } })));
+    expect(lists).toBe(1);
+    expect(called).toEqual([]);
   });
 
   test('several calls run in order; a tool error is shown as one', async () => {

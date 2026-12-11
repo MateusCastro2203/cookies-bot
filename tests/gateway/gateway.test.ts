@@ -14,10 +14,13 @@ let serverTools: Record<string, ToolSpec[] | Error>;
 let calls: { server: string; tool: string; args: unknown }[];
 let callImpl: (server: string, tool: string, args: unknown, signal: AbortSignal) => Promise<ToolOutcome>;
 let internalRuns: unknown[];
+let listCalls: string[];
+let recycled: string[];
 
-function build(options: { connectorTimeoutMs?: number; emit?: (e: CanonicalEvent) => Promise<void> } = {}) {
+function build(options: { connectorTimeoutMs?: number; warmTimeoutMs?: number; emit?: (e: CanonicalEvent) => Promise<void> } = {}) {
   const connectors: ConnectorPool = {
     async listTools(server) {
+      listCalls.push(server);
       const tools = serverTools[server];
       if (tools === undefined || tools instanceof Error) throw tools ?? new Error('no such server');
       return tools;
@@ -25,6 +28,9 @@ function build(options: { connectorTimeoutMs?: number; emit?: (e: CanonicalEvent
     async callTool(server, tool, args, signal) {
       calls.push({ server, tool, args });
       return callImpl(server, tool, args, signal);
+    },
+    async recycle(server) {
+      recycled.push(server);
     },
   };
   const handler = (name: InternalTool): InternalToolHandler => ({
@@ -41,6 +47,7 @@ function build(options: { connectorTimeoutMs?: number; emit?: (e: CanonicalEvent
     catalog: ['notes', 'files', 'broken'],
     emit: options.emit ?? (async (e) => void events.push(e)),
     connectorTimeoutMs: options.connectorTimeoutMs,
+    warmTimeoutMs: options.warmTimeoutMs,
   });
 }
 
@@ -59,6 +66,8 @@ beforeEach(() => {
   events = [];
   calls = [];
   internalRuns = [];
+  listCalls = [];
+  recycled = [];
   serverTools = { notes: [spec('list_notes'), spec('read_note')], files: [spec('read')], broken: new Error('spawn ENOENT') };
   callImpl = async (_server, tool) => ({ text: `${tool} result`, isError: false });
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -87,10 +96,23 @@ describe('Gateway.listTools', () => {
     expect(await gateway.listTools(grant())).toHaveLength(2);
   });
 
-  test('a server the bot names but the catalog no longer has is skipped', async () => {
+  test('a server the bot names but the catalog no longer has is reported in the conversation, not dropped in silence', async () => {
     bots = [bot({ mcpServers: ['vanished', 'constructor', 'notes'] })];
     serverTools.vanished = [spec('x')];
     expect((await build().listTools(grant())).map((t) => t.name)).toEqual(['notes__list_notes', 'notes__read_note']);
+    const requested = events.filter((e) => e.type === 'tool.requested').map((e) => e.type === 'tool.requested' && e.data.name);
+    expect(requested).toEqual(['vanished · connect', 'constructor · connect']);
+    expect(events.filter((e) => e.type === 'tool.result').map((e) => e.type === 'tool.result' && [e.data.ok, e.data.preview])).toEqual([
+      [false, 'not in the catalog'],
+      [false, 'not in the catalog'],
+    ]);
+  });
+
+  test('listing marks the grant: the harness can tell the engine reached the gateway', async () => {
+    const g = grant();
+    expect(g.reached).toBeUndefined();
+    await build().listTools(g);
+    expect(g.reached).toBe(true);
   });
 
   test('a connector that fails to load is left out, the others stay, and the failure is recorded in the conversation', async () => {
@@ -198,6 +220,8 @@ describe('Gateway.callTool', () => {
     expect(outcome).toEqual({ text: 'the tool did not answer in time', isError: true });
     expect(aborted).toBe(true);
     expect(events[1]).toMatchObject({ data: { ok: false } });
+    // A server that stopped answering is thrown away, so the next call starts a fresh one.
+    expect(recycled).toEqual(['notes']);
   });
 
   test('aborting the call from outside ends it as an error and tells the connector', async () => {
@@ -212,6 +236,7 @@ describe('Gateway.callTool', () => {
     controller.abort();
     expect(await pending).toEqual({ text: 'the call was cancelled', isError: true });
     expect(aborted).toBe(true);
+    expect(recycled).toEqual([]);
   });
 
   test('long input, long previews and huge results are cut to size', async () => {
@@ -258,5 +283,29 @@ describe('Gateway.callTool', () => {
       const requested = events.find((r) => r.type === 'tool.requested' && r.data.toolId === e.data.toolId);
       expect(requested?.type === 'tool.requested' && requested.data.name.endsWith(e.data.preview)).toBe(true);
     }
+  });
+});
+
+describe('Gateway.warm', () => {
+  test('starts every connector of the bot ahead of the engine, without recording anything', async () => {
+    bots = [bot({ mcpServers: ['notes', 'files', 'broken', 'vanished'] })];
+    await build().warm(grant());
+    expect(listCalls.sort()).toEqual(['broken', 'files', 'notes']);
+    expect(events).toEqual([]);
+  });
+
+  test('a connector that never answers does not hold the turn for long', async () => {
+    serverTools.notes = [];
+    const gateway = build({ warmTimeoutMs: 20 });
+    const slow = gateway as unknown as { connectors: ConnectorPool };
+    slow.connectors.listTools = () => new Promise(() => {});
+    const started = Date.now();
+    await gateway.warm(grant());
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  test('an unknown bot is nothing to warm', async () => {
+    await build().warm(grant('ghost'));
+    expect(listCalls).toEqual([]);
   });
 });

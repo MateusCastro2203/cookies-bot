@@ -25,6 +25,8 @@ export type ToolOutcome = { text: string; isError: boolean };
 export type ConnectorPool = {
   listTools(server: string): Promise<ToolSpec[]>;
   callTool(server: string, tool: string, args: unknown, signal: AbortSignal): Promise<ToolOutcome>;
+  /** Throws a server away, so the next call starts a new one. For a server that stopped answering. */
+  recycle?(server: string): Promise<void>;
 };
 
 export type InternalToolHandler = {
@@ -36,6 +38,8 @@ export type InternalToolHandler = {
 /** Longest text handed back to the model from one call. */
 const RESULT_MAX_CHARS = 100_000;
 const DEFAULT_CONNECTOR_TIMEOUT_MS = 60_000;
+/** Longest a turn waits for its connectors to start before the engine is launched anyway. */
+const DEFAULT_WARM_TIMEOUT_MS = 12_000;
 /** What an engine accepts as a tool name. */
 const EXPOSED_NAME_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SEPARATOR = '__';
@@ -51,6 +55,7 @@ type GatewayDeps = {
   /** Persists and publishes an event (the harness's emit). */
   emit(event: CanonicalEvent): Promise<void>;
   connectorTimeoutMs?: number;
+  warmTimeoutMs?: number;
 };
 
 type ResolvedTool = { display: string; run(args: unknown, signal: AbortSignal): Promise<ToolOutcome> };
@@ -64,6 +69,7 @@ function limited(
   signal: AbortSignal,
   timeoutMs: number | null,
   work: (inner: AbortSignal) => Promise<ToolOutcome>,
+  onTimeout: () => void = () => {},
 ): Promise<ToolOutcome> {
   return new Promise((resolve) => {
     const inner = new AbortController();
@@ -78,7 +84,10 @@ function limited(
     if (signal.aborted) return onAbort();
     signal.addEventListener('abort', onAbort, { once: true });
     if (timeoutMs !== null) {
-      timer = setTimeout(() => finish({ text: 'the tool did not answer in time', isError: true }, true), timeoutMs);
+      timer = setTimeout(() => {
+        finish({ text: 'the tool did not answer in time', isError: true }, true);
+        onTimeout();
+      }, timeoutMs);
     }
     Promise.resolve()
       .then(() => work(inner.signal))
@@ -100,6 +109,7 @@ export class Gateway {
   private readonly catalog: ReadonlySet<string>;
   private readonly emit: (event: CanonicalEvent) => Promise<void>;
   private readonly connectorTimeoutMs: number;
+  private readonly warmTimeoutMs: number;
 
   constructor(deps: GatewayDeps) {
     this.bots = deps.bots;
@@ -108,6 +118,7 @@ export class Gateway {
     this.catalog = new Set(deps.catalog);
     this.emit = deps.emit;
     this.connectorTimeoutMs = deps.connectorTimeoutMs ?? DEFAULT_CONNECTOR_TIMEOUT_MS;
+    this.warmTimeoutMs = deps.warmTimeoutMs ?? DEFAULT_WARM_TIMEOUT_MS;
   }
 
   /**
@@ -116,8 +127,14 @@ export class Gateway {
    * bot's connectors are loaded.
    */
   async listTools(grant: TurnGrant): Promise<ToolSpec[]> {
+    grant.reached = true;
     const bot = this.bots.get(grant.botId);
     if (!bot) return [];
+
+    // A server the bot still names but the catalog lost is a connector that did not load.
+    for (const server of bot.mcpServers) {
+      if (!this.catalog.has(server)) await this.recordConnectFailure(grant, server, 'not in the catalog');
+    }
 
     const tools: ToolSpec[] = [];
     const taken = new Set<string>();
@@ -157,8 +174,26 @@ export class Gateway {
     return tools;
   }
 
+  /**
+   * Starts the bot's connectors before its engine is launched, so the engine's
+   * first question ("which tools are there?") is answered at once. Records
+   * nothing and never throws: a connector that fails is reported by listTools.
+   */
+  async warm(grant: TurnGrant): Promise<void> {
+    const bot = this.bots.get(grant.botId);
+    if (!bot) return;
+    const servers = bot.mcpServers.filter((server) => this.catalog.has(server));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      Promise.all(servers.map((server) => this.connectors.listTools(server).catch(() => {}))),
+      new Promise((resolve) => (timer = setTimeout(resolve, this.warmTimeoutMs))),
+    ]);
+    clearTimeout(timer);
+  }
+
   /** Runs one tool for this turn's bot. Never throws: every failure is an error result the model can read. */
   async callTool(grant: TurnGrant, name: string, args: unknown, signal: AbortSignal): Promise<ToolOutcome> {
+    grant.reached = true;
     const target = this.resolve(grant, name);
     if (target === null) return UNKNOWN_TOOL;
 
@@ -216,7 +251,13 @@ export class Gateway {
     return {
       display: `${server} · ${tool}`,
       run: (args, signal) =>
-        limited(signal, this.connectorTimeoutMs, (inner) => this.connectors.callTool(server, tool, args, inner)),
+        limited(
+          signal,
+          this.connectorTimeoutMs,
+          (inner) => this.connectors.callTool(server, tool, args, inner),
+          // A server that stopped answering would cost every later call the full wait.
+          () => void this.connectors.recycle?.(server).catch(() => {}),
+        ),
     };
   }
 

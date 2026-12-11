@@ -148,6 +148,16 @@ describe('Connectors', () => {
     expect(pids.map(alive)).toEqual([false, false]);
   }, 15_000);
 
+  test('recycle() throws a server away so the next call starts a new process; the old one is gone', async () => {
+    open();
+    const before = Number((await pool.callTool('tools', 'pid', {}, never)).text);
+    await pool.recycle('tools');
+    expect(alive(before)).toBe(false);
+    const after = Number((await pool.callTool('tools', 'pid', {}, never)).text);
+    expect(after).not.toBe(before);
+    await pool.recycle('never-started');
+  });
+
   test('after stop() nothing is started again', async () => {
     open();
     await pool.stop();

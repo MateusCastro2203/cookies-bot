@@ -70,7 +70,7 @@ export type DelegationLimits = {
 
 const DEFAULT_LIMITS: DelegationLimits = { maxDepth: 2, maxChildren: 8, childTimeoutMs: 10 * 60_000 };
 
-type TurnRequest = { engine: string; prompt: string; model: string; systemPrompt: string };
+type TurnRequest = { engine: string; prompt: string; model: string; systemPrompt: string; hasTools: boolean };
 type TurnScope = { rootTurnId: string; depth: number; child: boolean };
 type TurnOutcome = { ok: true; text: string } | { ok: false; cancelled: boolean; message: string };
 
@@ -91,6 +91,8 @@ type HarnessDeps = {
   tokens?: TurnTokens;
   /** Where the gateway listens; null while it is not up (then turns get no tools). */
   gatewayUrl?: () => string | null;
+  /** Starts the bot's connectors; awaited before the engine is launched. */
+  prepareTools?: (grant: TurnGrant) => Promise<void>;
   limits?: Partial<DelegationLimits>;
 };
 
@@ -115,6 +117,7 @@ export class Harness {
   private readonly bots: BotSource;
   private readonly tokens: TurnTokens;
   private readonly gatewayUrl: () => string | null;
+  private readonly prepareTools: (grant: TurnGrant) => Promise<void>;
   private readonly limits: DelegationLimits;
   /** Root turn id -> how many child turns it has started so far. Present only while the root runs. */
   private readonly roots = new Map<string, number>();
@@ -133,6 +136,7 @@ export class Harness {
     this.bots = deps.bots;
     this.tokens = deps.tokens ?? new TurnTokens();
     this.gatewayUrl = deps.gatewayUrl ?? (() => null);
+    this.prepareTools = deps.prepareTools ?? (async () => {});
     this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
   }
 
@@ -192,7 +196,7 @@ export class Harness {
       driver,
       { threadId, turnId, botId },
       controller,
-      { engine, prompt: text, model, systemPrompt: bot.instructions },
+      { engine, prompt: text, model, systemPrompt: bot.instructions, hasTools: hasTools(bot) },
       { rootTurnId: turnId, depth: 0, child: false },
     ).then(() => undefined);
     this.turns.set(turnId, { threadId, botId, controller, finished });
@@ -254,7 +258,7 @@ export class Harness {
         driver,
         ctx,
         controller,
-        { engine, prompt: task, model, systemPrompt: bot.instructions },
+        { engine, prompt: task, model, systemPrompt: bot.instructions, hasTools: hasTools(bot) },
         { rootTurnId: parent.rootTurnId, depth, child: true },
         () => (timedOut ? 'the delegated task took too long' : null),
       );
@@ -389,21 +393,40 @@ export class Harness {
     /** Why the turn was stopped, when it was not a plain cancel. */
     stopReason: () => string | null = () => null,
   ): Promise<TurnOutcome> {
-    const { engine, ...turn } = request;
+    const { engine, hasTools: botHasTools, ...turn } = request;
     const instructionsHash = hashInstructions(turn.systemPrompt);
-    // The token lives exactly as long as the turn: issued here, revoked in the finally below.
-    const token = this.tokens.issue({
+    const grant: TurnGrant = {
       threadId: ctx.threadId,
       turnId: ctx.turnId,
       botId: ctx.botId,
       rootTurnId: scope.rootTurnId,
       depth: scope.depth,
       signal: controller.signal,
-    });
+    };
+    // The token lives exactly as long as the turn: issued here, revoked in the finally below.
+    const token = this.tokens.issue(grant);
+    const url = this.gatewayUrl();
+    /**
+     * A bot's configured tools must never be missing in silence. If the engine
+     * went through the whole turn without once reaching the gateway, it ran
+     * without them, and the conversation says so.
+     */
+    const recordUnreached = async () => {
+      if (!botHasTools || grant.reached) return;
+      const toolId = randomUUID();
+      const preview = url === null ? 'the gateway is not running' : 'the engine did not load the tools of this bot';
+      try {
+        await this.emit(makeEvent('tool.requested', ctx, { toolId, name: 'gateway · connect', input: '{}' }));
+        await this.emit(makeEvent('tool.result', ctx, { toolId, ok: false, preview }));
+      } catch (error) {
+        console.error('harness: could not record that the tools were not loaded', error);
+      }
+    };
     let streamed = '';
     let final: string | null = null;
     try {
-      const url = this.gatewayUrl();
+      // Connectors start before the engine does, so its first request for the tool list is answered at once.
+      if (url !== null) await this.prepareTools(grant).catch((error) => console.error('harness: could not prepare tools', error));
       const outputs = driver.runTurn({
         ...turn,
         mcpEndpoint: url === null ? null : { url, token },
@@ -420,12 +443,14 @@ export class Harness {
         if (scope.child && output.type === 'session.ref') continue;
         await this.emit(stamp(output, ctx, engine, instructionsHash));
       }
+      await recordUnreached();
       await this.emit(makeEvent('turn.completed', ctx, {}));
       return { ok: true, text: final ?? streamed };
     } catch (error) {
       const reason = stopReason();
       const cancelled = reason === null && isAbort(error);
       const message = reason ?? messageOf(error);
+      if (!cancelled) await recordUnreached();
       const failed = makeEvent('turn.failed', ctx, { code: cancelled ? 'cancelled' : 'driver_error', message });
       try {
         await this.emit(failed);
@@ -448,6 +473,10 @@ export class Harness {
       }
     }
   }
+}
+
+function hasTools(bot: BotConfig): boolean {
+  return bot.mcpServers.length > 0 || bot.internalTools.length > 0;
 }
 
 function sessionKey(threadId: string, botId: string | null, engine: string): string {

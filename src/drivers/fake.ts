@@ -89,6 +89,21 @@ async function callTool(
   }
 }
 
+/** Asks for the tool list and drops the answer: the fake has no model to show it to. Never throws. */
+async function listTools(endpoint: McpEndpoint, signal: AbortSignal): Promise<void> {
+  try {
+    const res = await fetch(endpoint.url, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${endpoint.token}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 0, method: 'tools/list' }),
+      signal,
+    });
+    await res.text();
+  } catch {
+    // No gateway, or the turn was cancelled; the caller checks the signal.
+  }
+}
+
 function countWords(text: string): number {
   return text.split(/\s+/).filter(Boolean).length;
 }
@@ -119,6 +134,10 @@ export class FakeDriver implements Driver {
 
   async *runTurn(input: TurnInput): AsyncGenerator<DriverOutput> {
     const { signal } = input;
+    if (signal.aborted) throw abortError();
+
+    // What every real engine does first: ask the gateway which tools there are.
+    if (input.mcpEndpoint !== null) await listTools(input.mcpEndpoint, signal);
     if (signal.aborted) throw abortError();
 
     const scripted = this.replies.find((reply) => reply.regex.test(input.prompt));

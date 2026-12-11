@@ -56,7 +56,7 @@ for await (const chunk of process.stdin) stdin += chunk;
 if (process.env.FAKE_CLAUDE_ARGSFILE) {
   writeFileSync(
     process.env.FAKE_CLAUDE_ARGSFILE,
-    JSON.stringify({ args, mcpConfig: readMcpConfig(), cwd: process.cwd(), envNames: Object.keys(process.env), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
+    JSON.stringify({ args, mcpConfig: readMcpConfig(), noProxy: [process.env.NO_PROXY, process.env.no_proxy], cwd: process.cwd(), envNames: Object.keys(process.env), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
   );
 }
 

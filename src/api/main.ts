@@ -80,8 +80,16 @@ const tokens = new TurnTokens();
 const connectors = new Connectors(mcpCatalog);
 /** Known only once the server is listening; until then a turn would get no tools. */
 let gatewayUrl: string | null = null;
-const harness = new Harness({ bus, store, drivers, bots: registry, tokens, gatewayUrl: () => gatewayUrl });
-const gateway = new Gateway({
+const harness = new Harness({
+  bus,
+  store,
+  drivers,
+  bots: registry,
+  tokens,
+  gatewayUrl: () => gatewayUrl,
+  prepareTools: (grant) => gateway.warm(grant),
+});
+const gateway: Gateway = new Gateway({
   bots: registry,
   connectors,
   internal: internalTools({ harness, bots: registry }),

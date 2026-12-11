@@ -19,6 +19,8 @@ let seen: CanonicalEvent[];
 let inputs: TurnInput[];
 let grants: TurnGrant[];
 let gatewayUrl: string | null;
+let prepared: string[];
+let prepareImpl: () => Promise<void>;
 
 function abortError(): Error {
   const error = new Error('aborted');
@@ -50,11 +52,14 @@ const driver: Driver = {
     inputs.push(input);
     const grant = input.mcpEndpoint ? tokens.resolve(input.mcpEndpoint.token) : null;
     if (grant) grants.push(grant);
+    // What the gateway does when a real engine lists its tools.
+    if (grant && !input.prompt.startsWith('deaf')) grant.reached = true;
     const delegate = (botId: string, task: string) =>
       harness.runChildTurn(grant!, { botId, task }).catch((error: Error) => `error: ${error.message}`);
 
     yield { type: 'session.ref', data: { sessionRef: `session-${inputs.length}` } };
-    const [verb, ...rest] = input.prompt.split(' ');
+    // "deaf " in front means: an engine that never talks to the gateway.
+    const [verb, ...rest] = input.prompt.replace(/^deaf /, '').split(' ');
     let text = '';
     if (verb === 'say') text = rest.join(' ');
     else if (verb === 'fail') throw new Error('boom');
@@ -80,9 +85,15 @@ function build(limits?: { maxDepth?: number; maxChildren?: number; childTimeoutM
       { id: 'b', name: 'B', instructions: '', model: 'eng/m' },
       { id: 'c', name: 'C', instructions: '', model: 'eng/m' },
       { id: 'ghost', name: 'Ghost', instructions: '', model: 'missing/m' },
+      { id: 'tooled', name: 'Tooled', instructions: '', model: 'eng/m', mcpServers: ['notes'] },
+      { id: 'boss', name: 'Boss', instructions: '', model: 'eng/m', internalTools: ['delegate'] },
     ]),
     tokens,
     gatewayUrl: () => gatewayUrl,
+    prepareTools: async (grant) => {
+      prepared.push(`${grant.botId}:${inputs.length}`);
+      await prepareImpl();
+    },
     limits,
   });
   return harness;
@@ -113,6 +124,8 @@ beforeEach(async () => {
   inputs = [];
   grants = [];
   gatewayUrl = 'http://127.0.0.1:1/mcp';
+  prepared = [];
+  prepareImpl = async () => {};
   bus.subscribe((e) => seen.push(e));
   build();
 });
@@ -331,5 +344,65 @@ describe('child turns', () => {
     ]);
     expect(foldThread('dm-a', events).messages.filter((m) => m.status === 'streaming')).toEqual([]);
     expect(await harness.recoverInterrupted()).toBe(0);
+  });
+});
+
+describe('a bot with tools whose engine never reaches the gateway', () => {
+  const askBot = async (botId: string, text: string) => {
+    await harness.sendMessage({ threadId: `dm-${botId}`, botId, text });
+    await harness.idle();
+  };
+  const toolEvents = () => seen.filter((e) => e.type === 'tool.requested' || e.type === 'tool.result');
+
+  test.each(['tooled', 'boss'])('%s: the failure is recorded in the conversation, before the turn ends', async (botId) => {
+    await askBot(botId, 'deaf say hi');
+    expect(seen.slice(-3).map((e) => e.type)).toEqual(['tool.requested', 'tool.result', 'turn.completed']);
+    const [requested, result] = toolEvents();
+    expect(requested).toMatchObject({ botId, data: { name: 'gateway · connect' } });
+    expect(result).toMatchObject({ botId, data: { ok: false, preview: 'the engine did not load the tools of this bot' } });
+  });
+
+  test('also when the engine fails', async () => {
+    await askBot('tooled', 'deaf fail');
+    expect(seen.slice(-3).map((e) => e.type)).toEqual(['tool.requested', 'tool.result', 'turn.failed']);
+  });
+
+  test('also when the gateway is not up at all', async () => {
+    gatewayUrl = null;
+    await askBot('tooled', 'say hi');
+    expect(toolEvents().map((e) => e.type === 'tool.result' && e.data.preview).filter(Boolean)).toEqual(['the gateway is not running']);
+  });
+
+  test('an engine that did reach the gateway records nothing', async () => {
+    await askBot('tooled', 'say hi');
+    expect(toolEvents()).toEqual([]);
+  });
+
+  test('a bot with no tools records nothing', async () => {
+    await askBot('a', 'deaf say hi');
+    expect(toolEvents()).toEqual([]);
+  });
+
+  test('a cancelled turn records nothing', async () => {
+    const { turnId } = await harness.sendMessage({ threadId: 'dm-tooled', botId: 'tooled', text: 'deaf wait' });
+    await until(() => inputs.length === 1);
+    harness.cancelTurn(turnId);
+    await harness.idle();
+    expect(toolEvents()).toEqual([]);
+  });
+});
+
+describe('connectors are loaded before the engine starts', () => {
+  test('every turn, root or child, prepares its tools before the driver runs', async () => {
+    await ask('delegate b say x');
+    expect(prepared).toEqual(['a:0', 'b:1']);
+  });
+
+  test('a preparation that fails does not fail the turn', async () => {
+    prepareImpl = async () => {
+      throw new Error('connector pool gone');
+    };
+    const rootId = await ask('say hi');
+    expect(finalText(rootId)).toBe('hi');
   });
 });

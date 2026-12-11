@@ -17,6 +17,11 @@ export type TurnGrant = {
   depth: number;
   /** Aborted when the turn is cancelled. */
   signal: AbortSignal;
+  /**
+   * Set by the gateway the first time this turn's engine asks it for anything.
+   * A turn that ends without it never had its tools.
+   */
+  reached?: boolean;
 };
 
 export class TurnTokens {

@@ -232,6 +232,11 @@ export class ClaudeDriver implements Driver {
         ([name]) => !BLOCKED_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)),
       ),
     );
+    // The gateway is on this machine. With a proxy configured, the CLI could
+    // otherwise send that request to the proxy, which cannot reach it.
+    const noProxy = [this.env.NO_PROXY ?? this.env.no_proxy, '127.0.0.1', 'localhost'].filter(Boolean).join(',');
+    this.env.NO_PROXY = noProxy;
+    this.env.no_proxy = noProxy;
   }
 
   async probe(): Promise<ProbeResult> {

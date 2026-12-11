@@ -368,6 +368,13 @@ describe('ClaudeDriver process', () => {
       });
     });
 
+    test('the CLI is told never to send loopback requests through a proxy, keeping what was already excluded', async () => {
+      const argsFile = join(dir, 'args.json');
+      await collect(driverFor('ok', { FAKE_CLAUDE_ARGSFILE: argsFile, NO_PROXY: 'internal.example', HTTP_PROXY: 'http://proxy:8080' }), turn({ mcpEndpoint: endpoint }));
+      const { noProxy } = JSON.parse(await readFile(argsFile, 'utf8')) as { noProxy: string[] };
+      expect(noProxy).toEqual(['internal.example,127.0.0.1,localhost', 'internal.example,127.0.0.1,localhost']);
+    });
+
     test('without a gateway no file is written and no flag is passed', async () => {
       const argsFile = join(dir, 'args.json');
       await collect(driverFor('ok', { FAKE_CLAUDE_ARGSFILE: argsFile }), turn());
