@@ -9,7 +9,7 @@ import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.t
 import { FakeDriver, type FakeScript } from '../../src/drivers/fake.ts';
 import { EngineUnavailableError, fixedBots, Harness, TurnActiveError, UnknownBotError, type BotConfig } from '../../src/harness/harness.ts';
 
-const bots: Omit<BotConfig, 'mcpServers'>[] = [
+const bots: Omit<BotConfig, 'mcpServers' | 'internalTools'>[] = [
   { id: 'a', name: 'Bot A', instructions: 'be brief', model: 'fake/fast' },
   { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful' },
   { id: 'ghost', name: 'No engine', instructions: '', model: 'missing/any' },
@@ -345,7 +345,7 @@ describe('Harness', () => {
   });
 
   test('listBots returns the configured bots', () => {
-    expect(makeHarness().listBots()).toEqual(bots.map((bot) => ({ ...bot, mcpServers: [] })));
+    expect(makeHarness().listBots()).toEqual(bots.map((bot) => ({ ...bot, mcpServers: [], internalTools: [] })));
   });
 
   test('idle resolves immediately when nothing is running', async () => {

@@ -6,14 +6,14 @@ import type { BotConfig } from '../../src/harness/harness.ts';
 import { Thread } from '../../web/src/components/Thread.tsx';
 import { en } from '../../web/src/i18n/en.ts';
 
-const bot: BotConfig = { id: 'biscoito', name: 'Biscoito', instructions: '', model: 'claude/haiku', mcpServers: [] };
+const bot: BotConfig = { id: 'biscoito', name: 'Biscoito', instructions: '', model: 'claude/haiku', mcpServers: [], internalTools: [] };
 
 function failedThread(error: string): ThreadState {
   return {
     threadId: 'dm-biscoito',
     activeTurnId: null,
     seenIds: new Set(),
-    messages: [{ id: 't1', role: 'bot', botId: 'biscoito', text: '', status: 'failed', error, usage: null, tools: [] }],
+    messages: [{ id: 't1', role: 'bot', botId: 'biscoito', text: '', status: 'failed', error, usage: null, tools: [], parentTurnId: null, task: null }],
   };
 }
 
@@ -40,6 +40,8 @@ describe('Thread', () => {
           status: 'streaming',
           error: null,
           usage: null,
+          parentTurnId: null,
+          task: null,
           tools: [
             { id: 'u1', name: 'notes · list_notes', status: 'ok' },
             { id: 'u2', name: 'notes · read_note', status: 'error' },

@@ -16,8 +16,8 @@ const ORIGIN = 'http://localhost:5173';
 const auth = { Authorization: `Bearer ${TOKEN}` };
 
 const bots: BotConfig[] = [
-  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast', mcpServers: [] },
-  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful', mcpServers: [] },
+  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] },
+  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful', mcpServers: [], internalTools: [] },
 ];
 const notesEntry = {
   name: 'notes',
@@ -330,7 +330,7 @@ describe('CORS and fallbacks', () => {
 });
 
 describe('managing bots', () => {
-  const valid = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'] };
+  const valid = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'], internalTools: [] };
 
   test('POST /bots creates a bot that is then listed and can answer', async () => {
     const res = await post('/bots', valid);
@@ -367,7 +367,7 @@ describe('managing bots', () => {
     ['instructions', { instructions: 'x'.repeat(20_001) }],
     ['model', { model: 'fake/huge' }],
     ['model', { model: 'missing/x' }],
-    ['mcpServers', { mcpServers: ['nope'] }],
+    ['mcpServers', { mcpServers: ['nope'], internalTools: [] }],
   ])('a bad %s → 400 invalid_bot naming the field', async (field, change) => {
     for (const res of [await post('/bots', { ...valid, ...change }), await send('PUT', '/bots/b', { ...valid, ...change })]) {
       expect(res.status).toBe(400);
@@ -380,7 +380,7 @@ describe('managing bots', () => {
     ['a missing field', { name: 'x', instructions: '', model: 'fake/fast' }],
     ['an extra field', { ...valid, id: 'chosen' }],
     ['a command smuggled in', { ...valid, command: '/bin/sh' }],
-    ['servers as objects', { ...valid, mcpServers: [{ name: 'x', command: '/bin/sh' }] }],
+    ['servers as objects', { ...valid, mcpServers: [{ name: 'x', command: '/bin/sh' }], internalTools: [] }],
     ['a number for the name', { ...valid, name: 7 }],
     ['not an object', 'hello'],
     ['broken JSON', '{"name":'],
@@ -404,7 +404,7 @@ describe('managing bots', () => {
   });
 
   test('the 51st bot → 409 bot_limit', async () => {
-    const many = Array.from({ length: 50 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, instructions: '', model: 'fake/fast', mcpServers: [] }));
+    const many = Array.from({ length: 50 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] }));
     await build(0, many);
     const res = await post('/bots', valid);
     expect(res.status).toBe(409);
@@ -493,7 +493,7 @@ describe('review fixes: races and missing engines', () => {
   });
 
   test('a message to a bot whose engine is gone → 409 engine_unavailable, not unknown_bot', async () => {
-    await build(0, [{ id: 'old', name: 'Old', instructions: '', model: 'gone/model', mcpServers: [] }]);
+    await build(0, [{ id: 'old', name: 'Old', instructions: '', model: 'gone/model', mcpServers: [], internalTools: [] }]);
     const res = await post('/threads/dm-old/messages', { botId: 'old', text: 'hi' });
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({ error: 'engine_unavailable' });

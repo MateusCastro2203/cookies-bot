@@ -17,9 +17,14 @@ export type BotConfig = {
   model: string;
   /** Names from the MCP server catalog. */
   mcpServers: string[];
+  /** Tools of the core itself this bot may use, such as handing a task to another bot. */
+  internalTools: InternalTool[];
 };
 
-export type BotInput = Omit<BotConfig, 'id'>;
+export const INTERNAL_TOOLS = ['delegate', 'read_thread'] as const;
+export type InternalTool = (typeof INTERNAL_TOOLS)[number];
+
+export type BotInput = Omit<BotConfig, 'id' | 'internalTools'> & { internalTools?: InternalTool[] };
 
 /** Anything the harness can ask for bots. */
 export type BotSource = {
@@ -35,7 +40,7 @@ export class UnknownBotError extends Error {
 }
 
 export class InvalidBotError extends Error {
-  readonly field: 'name' | 'instructions' | 'model' | 'mcpServers';
+  readonly field: 'name' | 'instructions' | 'model' | 'mcpServers' | 'internalTools';
 
   constructor(field: InvalidBotError['field'], message: string) {
     super(message);
@@ -69,6 +74,7 @@ const fileSchema = z.strictObject({
         instructions: z.string().max(MAX_INSTRUCTIONS_CHARS),
         model: z.string().min(1).max(200),
         mcpServers: z.array(z.string().min(1).max(40)).max(50),
+        internalTools: z.array(z.enum(INTERNAL_TOOLS)).max(INTERNAL_TOOLS.length).default([]),
       }),
     )
     .max(MAX_BOTS)
@@ -76,7 +82,11 @@ const fileSchema = z.strictObject({
   retiredIds: z.array(z.string().regex(BOT_ID_RE)).max(MAX_RETIRED_IDS).default([]),
 });
 
-const copy = (bot: BotConfig): BotConfig => ({ ...bot, mcpServers: [...bot.mcpServers] });
+const copy = (bot: BotConfig): BotConfig => ({
+  ...bot,
+  mcpServers: [...bot.mcpServers],
+  internalTools: [...bot.internalTools],
+});
 
 /** "Café com Leite!" → "cafe-com-leite". */
 function slugify(name: string): string {
@@ -188,7 +198,7 @@ export class BotRegistry implements BotSource {
   }
 
   /** Strict: used when creating and editing, never when reading the file. */
-  private validate(input: BotInput, ownId: string | null): BotInput {
+  private validate(input: BotInput, ownId: string | null): Omit<BotConfig, 'id'> {
     const name = typeof input.name === 'string' ? input.name.trim() : '';
     if (name === '' || name.length > MAX_NAME_CHARS) {
       throw new InvalidBotError('name', `the name must have between 1 and ${MAX_NAME_CHARS} characters`);
@@ -218,7 +228,16 @@ export class BotRegistry implements BotSource {
       throw new InvalidBotError('mcpServers', 'unknown or repeated MCP server');
     }
 
-    return { name, instructions: input.instructions, model: input.model, mcpServers: [...servers] };
+    const internal = input.internalTools ?? [];
+    if (
+      !Array.isArray(internal) ||
+      new Set(internal).size !== internal.length ||
+      internal.some((tool) => !(INTERNAL_TOOLS as readonly unknown[]).includes(tool))
+    ) {
+      throw new InvalidBotError('internalTools', 'unknown or repeated internal tool');
+    }
+
+    return { name, instructions: input.instructions, model: input.model, mcpServers: [...servers], internalTools: [...internal] };
   }
 
   private freeId(name: string): string {

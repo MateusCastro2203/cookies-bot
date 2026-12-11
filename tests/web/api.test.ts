@@ -141,7 +141,7 @@ describe('createApi', () => {
 });
 
 describe('createApi: bots, engines and MCP servers', () => {
-  const input = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'] };
+  const input = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'], internalTools: [] };
   const bot = { id: 'helper', ...input };
 
   function recording(status: number, body: unknown) {

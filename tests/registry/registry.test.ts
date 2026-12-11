@@ -12,11 +12,11 @@ import {
 } from '../../src/registry/registry.ts';
 
 const defaults: BotConfig[] = [
-  { id: 'biscoito', name: 'Biscoito', instructions: 'be nice', model: 'claude/haiku', mcpServers: [] },
-  { id: 'farelo', name: 'Farelo', instructions: '', model: 'fake/fast', mcpServers: [] },
+  { id: 'biscoito', name: 'Biscoito', instructions: 'be nice', model: 'claude/haiku', mcpServers: [], internalTools: [] },
+  { id: 'farelo', name: 'Farelo', instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] },
 ];
 const engines = () => ({ fake: ['fast', 'careful'], claude: ['haiku', 'sonnet'] });
-const valid: BotInput = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'] };
+const valid: BotInput = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'], internalTools: [] };
 
 let dir: string;
 const file = () => join(dir, 'bots.json');
@@ -39,7 +39,7 @@ describe('BotRegistry.open', () => {
   });
 
   test('an existing file wins over the defaults', async () => {
-    const mine = [{ id: 'x', name: 'Mine', instructions: '', model: 'fake/fast', mcpServers: [] }];
+    const mine = [{ id: 'x', name: 'Mine', instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] }];
     await writeFile(file(), JSON.stringify({ version: 1, bots: mine }));
     expect((await open()).list()).toEqual(mine);
   });
@@ -48,7 +48,7 @@ describe('BotRegistry.open', () => {
     ['cut-off JSON', '{"version":1,"bots":[{"id":"x","na'],
     ['the wrong shape', JSON.stringify({ version: 1, bots: [{ id: 'x' }] })],
     ['an unknown version', JSON.stringify({ version: 99, bots: [] })],
-    ['a bot id that could escape a path', JSON.stringify({ version: 1, bots: [{ id: '../x', name: 'n', instructions: '', model: 'fake/fast', mcpServers: [] }] })],
+    ['a bot id that could escape a path', JSON.stringify({ version: 1, bots: [{ id: '../x', name: 'n', instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] }] })],
     ['two bots with the same id', JSON.stringify({ version: 1, bots: [defaults[0], defaults[0]] })],
   ])('a file with %s is set aside as .broken and the defaults are used', async (_name, content) => {
     await writeFile(file(), content);
@@ -62,7 +62,7 @@ describe('BotRegistry.open', () => {
   });
 
   test('a bot whose engine or MCP server no longer exists is still listed', async () => {
-    const stale = [{ id: 'old', name: 'Old', instructions: '', model: 'gone/model', mcpServers: ['vanished'] }];
+    const stale = [{ id: 'old', name: 'Old', instructions: '', model: 'gone/model', mcpServers: ['vanished'], internalTools: [] }];
     await writeFile(file(), JSON.stringify({ version: 1, bots: stale }));
     expect((await open()).list()).toEqual(stale);
   });
@@ -110,8 +110,8 @@ describe('BotRegistry create, update, remove', () => {
     ['model', { model: 'nope/fast' }],
     ['model', { model: 'fake/huge' }],
     ['model', { model: '/fast' }],
-    ['mcpServers', { mcpServers: ['missing'] }],
-    ['mcpServers', { mcpServers: ['notes', 'notes'] }],
+    ['mcpServers', { mcpServers: ['missing'], internalTools: [] }],
+    ['mcpServers', { mcpServers: ['notes', 'notes'], internalTools: [] }],
   ])('create refuses a bad %s (%j)', async (field, change) => {
     const registry = await open();
     const error = await registry.create({ ...valid, ...change }).catch((e) => e);
@@ -122,9 +122,9 @@ describe('BotRegistry create, update, remove', () => {
 
   test('update changes everything but the id and persists', async () => {
     const registry = await open();
-    const updated = await registry.update('biscoito', { name: 'Bolacha', instructions: 'new', model: 'fake/careful', mcpServers: ['other'] });
+    const updated = await registry.update('biscoito', { name: 'Bolacha', instructions: 'new', model: 'fake/careful', mcpServers: ['other'], internalTools: [] });
 
-    expect(updated).toEqual({ id: 'biscoito', name: 'Bolacha', instructions: 'new', model: 'fake/careful', mcpServers: ['other'] });
+    expect(updated).toEqual({ id: 'biscoito', name: 'Bolacha', instructions: 'new', model: 'fake/careful', mcpServers: ['other'], internalTools: [] });
     expect(registry.list()[0]).toEqual(updated);
     expect((await open()).get('biscoito')).toEqual(updated);
   });
@@ -188,6 +188,26 @@ describe('BotRegistry create, update, remove', () => {
 
   test.each(['constructor/x', '__proto__/x', 'toString/x'])('the model %j is refused as invalid, not as a crash', async (model) => {
     await expect((await open()).create({ ...valid, model })).rejects.toBeInstanceOf(InvalidBotError);
+  });
+
+  test('a bot may be given internal tools; they default to none', async () => {
+    const registry = await open();
+    expect((await registry.create(valid)).internalTools).toEqual([]);
+    const maestro = await registry.create({ ...valid, name: 'Maestro', internalTools: ['delegate', 'read_thread'] });
+    expect(maestro.internalTools).toEqual(['delegate', 'read_thread']);
+    expect((await open()).get('maestro')!.internalTools).toEqual(['delegate', 'read_thread']);
+    expect((await registry.update('maestro', { ...valid, name: 'Maestro' })).internalTools).toEqual([]);
+  });
+
+  test.each([[['fly']], [['delegate', 'delegate']], ['delegate'], [[1]]])('internalTools %j is refused', async (internalTools) => {
+    const error = await (await open()).create({ ...valid, internalTools: internalTools as never }).catch((e) => e);
+    expect(error).toBeInstanceOf(InvalidBotError);
+    expect(error.field).toBe('internalTools');
+  });
+
+  test('a file written before internal tools existed opens with none', async () => {
+    await writeFile(file(), JSON.stringify({ version: 1, bots: [{ id: 'x', name: 'X', instructions: '', model: 'fake/fast', mcpServers: [], internalTools: [] }] }));
+    expect((await open()).get('x')!.internalTools).toEqual([]);
   });
 
   test('at most 50 bots', async () => {

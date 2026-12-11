@@ -16,6 +16,9 @@ export type McpServerSpec = {
   env: Record<string, string>;
 };
 
+/** Where the core's MCP gateway listens, and the token that identifies this turn to it. */
+export type McpEndpoint = { url: string; token: string };
+
 export type TurnInput = {
   prompt: string;
   model: string;
@@ -23,7 +26,7 @@ export type TurnInput = {
   /** MCP servers this bot may use, passed through to the engine (stage 4). */
   mcpServers: McpServerSpec[];
   /** Address of the core's MCP gateway (stage 6). */
-  mcpEndpoint: string | null;
+  mcpEndpoint: McpEndpoint | null;
   /** The engine's native session, used to continue a conversation (stage 3). */
   sessionRef: string | null;
   signal: AbortSignal;

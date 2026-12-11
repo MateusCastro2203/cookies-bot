@@ -12,7 +12,7 @@ const engines = [
   { id: 'other', installed: false, loggedIn: false, models: [] },
 ];
 const servers = [{ name: 'notes', description: { pt: 'Notas de exemplo', en: 'Sample notes' } }];
-const existing: BotConfig = { id: 'helper', name: 'Helper', instructions: 'help', model: 'fake/careful', mcpServers: ['notes'] };
+const existing: BotConfig = { id: 'helper', name: 'Helper', instructions: 'help', model: 'fake/careful', mcpServers: ['notes'], internalTools: [] };
 
 function fakeApi(overrides: Partial<Api> = {}) {
   const api = {
@@ -122,7 +122,7 @@ describe('BotEditor', () => {
   });
 
   test('a server or engine that no longer exists is shown as unavailable and blocks saving until replaced', async () => {
-    const stale: BotConfig = { ...existing, model: 'gone/big', mcpServers: ['vanished'] };
+    const stale: BotConfig = { ...existing, model: 'gone/big', mcpServers: ['vanished'], internalTools: [] };
     await open(fakeApi(), stale);
 
     expect(field(en.editor.engine).value).toBe('gone');
@@ -141,7 +141,7 @@ describe('BotEditor', () => {
 
   test('a bot on an engine that is merely logged out can still be renamed', async () => {
     const api = fakeApi();
-    const handlers = await open(api, { ...existing, model: 'claude/haiku', mcpServers: [] });
+    const handlers = await open(api, { ...existing, model: 'claude/haiku', mcpServers: [], internalTools: [] });
     expect(field(en.editor.engine).value).toBe('claude');
     type(en.editor.name, 'Still mine');
     click(en.editor.save);

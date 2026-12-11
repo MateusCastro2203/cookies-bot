@@ -4,27 +4,31 @@
     "name": "Biscoito",
     "instructions": "You are Biscoito, a friendly assistant inside the Cookies-Bot app. Answer in the language the person writes in. Be brief.",
     "model": "claude/haiku",
-    "mcpServers": []
+    "mcpServers": [],
+    "internalTools": []
   },
   {
     "id": "arquivista",
     "name": "Arquivista",
     "instructions": "You are Arquivista. You answer questions about the person's notes. Always look at the notes with your tools before answering: list them, then read the ones that matter. Say which note each fact came from. If the notes do not have the answer, say so. Answer in the language the person writes in.",
     "model": "claude/haiku",
-    "mcpServers": ["notes"]
+    "mcpServers": ["notes"],
+    "internalTools": []
   },
   {
     "id": "migalha",
     "name": "Migalha",
     "instructions": "You are Migalha. Answer carefully.",
     "model": "fake/careful",
-    "mcpServers": []
+    "mcpServers": [],
+    "internalTools": []
   },
   {
     "id": "farelo",
     "name": "Farelo",
     "instructions": "You are Farelo. Answer quickly.",
     "model": "fake/fast",
-    "mcpServers": []
+    "mcpServers": [],
+    "internalTools": []
   }
 ]

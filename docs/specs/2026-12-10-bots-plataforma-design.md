@@ -249,6 +249,11 @@ O Mateus falou de arquitetura e resultado; estas escolhas de implementação sã
   conhecimento destilado não mora aqui.
 - **Segundo engine.** Qual CLI de assinatura instalar para a etapa 5 (Codex, Grok, outro) é
   decisão do Mateus, pois depende das assinaturas que ele tem.
+  **2026-12-11: etapa 5 adiada.** Decisão do Mateus: focar só no `claude` por enquanto. O Gemini
+  CLI deixou de aceitar login de conta Google pessoal em 18/06/2026 (sobrou API key ou licença
+  empresarial, que não servem aqui). Candidatos para quando a etapa voltar: Antigravity CLI
+  (`agy`, sucessor indicado pelo Google, não medido) e `cursor-agent` (já instalado na máquina).
+  As etapas 6 a 8 seguem com `claude` + `fake`, como previsto no §6.
 - **Encaixe na trilha de 13 semanas.** A semana 9 da espinha é "router de modelo + cache" e a
   semana 6 é "loop agêntico + HITL". Este projeto pode contar como lab dessas semanas ou correr
   por fora; decisão do Mateus.

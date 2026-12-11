@@ -20,6 +20,9 @@ export type Message = {
   usage: { inputTokens: number; outputTokens: number } | null;
   /** Tools the bot called during this message, in order. Always empty for a user message. */
   tools: ToolCall[];
+  /** For a child turn: the turn that delegated to it, and the task it was given. */
+  parentTurnId: string | null;
+  task: string | null;
 };
 
 export type ThreadState = {
@@ -56,6 +59,21 @@ function closeTools(tools: ToolCall[]): ToolCall[] {
     : tools;
 }
 
+/** A root turn that ended cannot have a child still running: whatever is left streaming under it was cut off. */
+function cancelDescendants(messages: Message[], rootTurnId: string | null): Message[] {
+  if (rootTurnId === null) return messages;
+  const family = new Set([rootTurnId]);
+  let changed = false;
+  const next = messages.map((m) => {
+    if (m.parentTurnId === null || !family.has(m.parentTurnId)) return m;
+    family.add(m.id);
+    if (m.status !== 'streaming') return m;
+    changed = true;
+    return { ...m, status: 'cancelled' as const, tools: closeTools(m.tools) };
+  });
+  return changed ? next : messages;
+}
+
 /**
  * Pure: never changes `state`. An event that does not apply (other thread,
  * already seen, unknown or finished turn) returns the same object back.
@@ -70,7 +88,7 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
     case 'user.message':
       messages = [
         ...state.messages,
-        { id: e.id, role: 'user', botId: null, text: e.data.text, status: 'done', error: null, usage: null, tools: [] },
+        { id: e.id, role: 'user', botId: null, text: e.data.text, status: 'done', error: null, usage: null, tools: [], parentTurnId: null, task: null },
       ];
       break;
 
@@ -78,9 +96,21 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
       if (e.turnId === null) return state;
       messages = [
         ...state.messages,
-        { id: e.turnId, role: 'bot', botId: e.botId, text: '', status: 'streaming', error: null, usage: null, tools: [] },
+        {
+          id: e.turnId,
+          role: 'bot',
+          botId: e.botId,
+          text: '',
+          status: 'streaming',
+          error: null,
+          usage: null,
+          tools: [],
+          parentTurnId: e.data.parentTurnId ?? null,
+          task: e.data.task ?? null,
+        },
       ];
-      activeTurnId = e.turnId;
+      // The thread's active turn is the root one: a child runs inside it.
+      if (e.data.parentTurnId === undefined) activeTurnId = e.turnId;
       break;
 
     case 'text.delta':
@@ -136,7 +166,10 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
   if (messages === null) return state;
 
   const ended = e.type === 'turn.completed' || e.type === 'turn.failed';
-  if (ended && activeTurnId === e.turnId) activeTurnId = null;
+  if (ended && activeTurnId === e.turnId) {
+    activeTurnId = null;
+    messages = cancelDescendants(messages, e.turnId);
+  }
 
   return {
     threadId: state.threadId,

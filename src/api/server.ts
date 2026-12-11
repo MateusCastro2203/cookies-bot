@@ -16,7 +16,7 @@ import { InvalidThreadIdError } from '../core/store.ts';
 import type { Driver, ProbeResult } from '../drivers/driver.ts';
 import { EngineUnavailableError, TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
 import type { McpServerEntry } from '../registry/mcp-catalog.ts';
-import { BotLimitError, InvalidBotError, type BotRegistry } from '../registry/registry.ts';
+import { BotLimitError, InvalidBotError, type BotInput, type BotRegistry } from '../registry/registry.ts';
 
 const MAX_TEXT_LENGTH = 200_000;
 const PING_INTERVAL_MS = 15_000;
@@ -43,6 +43,7 @@ const botBody = z.strictObject({
   instructions: z.string(),
   model: z.string(),
   mcpServers: z.array(z.string()),
+  internalTools: z.array(z.string()).optional(),
 });
 
 export type AppDeps = {
@@ -112,14 +113,14 @@ export function createApp(deps: AppDeps): Hono {
   app.post('/bots', async (c) => {
     const body = botBody.safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: 'invalid_body' }, 400);
-    return c.json({ bot: await registry.create(body.data) }, 201);
+    return c.json({ bot: await registry.create(body.data as BotInput) }, 201);
   });
 
   app.put('/bots/:id', async (c) => {
     const body = botBody.safeParse(await c.req.json().catch(() => undefined));
     if (!body.success) return c.json({ error: 'invalid_body' }, 400);
     const id = c.req.param('id');
-    return c.json({ bot: await registry.update(id, body.data, () => refuseIfBusy(id)) });
+    return c.json({ bot: await registry.update(id, body.data as BotInput, () => refuseIfBusy(id)) });
   });
 
   // The conversation stays on disk: deleting a bot only removes its configuration.

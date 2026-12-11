@@ -20,6 +20,8 @@ const textData = z.strictObject({ text: z.string() });
 
 /** Limits for tool events. Drivers cut what they emit to fit. */
 export const TOOL_ID_MAX_CHARS = 200;
+/** Longest task one bot can hand to another. */
+export const TASK_MAX_CHARS = 4_000;
 export const TOOL_INPUT_MAX_CHARS = 2_000;
 export const TOOL_PREVIEW_MAX_CHARS = 500;
 
@@ -28,7 +30,12 @@ const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     ...base,
     type: z.literal('turn.started'),
-    data: z.strictObject({ engine: z.string().min(1), model: z.string().min(1) }),
+    data: z.strictObject({
+      engine: z.string().min(1),
+      model: z.string().min(1),
+      parentTurnId: z.string().min(1).max(TOOL_ID_MAX_CHARS).optional(),
+      task: z.string().max(TASK_MAX_CHARS).optional(),
+    }),
   }),
   z.strictObject({ ...base, type: z.literal('text.delta'), data: textData }),
   z.strictObject({ ...base, type: z.literal('text.done'), data: textData }),
@@ -92,7 +99,11 @@ export type EventType =
 
 export type EventData = {
   'user.message': { text: string };
-  'turn.started': { engine: string; model: string };
+  /**
+   * A child turn (one bot working on a task another bot delegated) names the
+   * turn that asked for it and carries the task, since it has no user message.
+   */
+  'turn.started': { engine: string; model: string; parentTurnId?: string; task?: string };
   'text.delta': { text: string };
   'text.done': { text: string };
   'turn.usage': { inputTokens: number; outputTokens: number };

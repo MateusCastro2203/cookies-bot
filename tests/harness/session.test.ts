@@ -8,7 +8,7 @@ import { ThreadStore } from '../../src/core/store.ts';
 import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
 import { EngineUnavailableError, fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
 
-const bots: Omit<BotConfig, 'mcpServers'>[] = [
+const bots: Omit<BotConfig, 'mcpServers' | 'internalTools'>[] = [
   { id: 'a', name: 'Bot A', instructions: '', model: 'eng/m' },
   { id: 'b', name: 'Bot B', instructions: '', model: 'eng/m' },
   { id: 'c', name: 'Bot C, other engine', instructions: '', model: 'other/m' },
@@ -96,7 +96,7 @@ describe('Harness engine sessions', () => {
     await say(first, 'a');
 
     // Same bot id, now configured on a different engine.
-    const moved: Omit<BotConfig, 'mcpServers'>[] = [{ id: 'a', name: 'Bot A', instructions: '', model: 'other/m' }];
+    const moved: Omit<BotConfig, 'mcpServers' | 'internalTools'>[] = [{ id: 'a', name: 'Bot A', instructions: '', model: 'other/m' }];
     const second = new Harness({ bus, store, drivers: { eng: eng.driver, other: other.driver }, bots: fixedBots(moved) });
     await say(second, 'a');
 
@@ -205,7 +205,7 @@ describe('Harness and the bot source', () => {
 
   test('a bot edited between turns answers with its new instructions and model', async () => {
     const { driver, inputs } = recordingDriver();
-    let current: BotConfig = { id: 'a', name: 'A', instructions: 'old', model: 'eng/m', mcpServers: [] };
+    let current: BotConfig = { id: 'a', name: 'A', instructions: 'old', model: 'eng/m', mcpServers: [], internalTools: [] };
     const source = { list: () => [current], get: (id: string) => (id === 'a' ? current : null) };
     const harness = new Harness({ bus, store, drivers: { eng: driver }, bots: source });
 
@@ -219,7 +219,7 @@ describe('Harness and the bot source', () => {
   test('a bot removed from the source is unknown on the next message', async () => {
     const { driver } = recordingDriver();
     let present = true;
-    const bot: BotConfig = { id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: [] };
+    const bot: BotConfig = { id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: [], internalTools: [] };
     const source = { list: () => (present ? [bot] : []), get: (id: string) => (present && id === 'a' ? bot : null) };
     const harness = new Harness({ bus, store, drivers: { eng: driver }, bots: source });
 
@@ -235,7 +235,7 @@ describe('Harness and the bot source', () => {
       bus,
       store,
       drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes', 'vanished'] }]),
+      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes', 'vanished'], internalTools: [] }]),
       mcpCatalog: { notes },
     });
 
@@ -251,7 +251,7 @@ describe('Harness and the bot source', () => {
       bus,
       store,
       drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['constructor', 'toString'] }]),
+      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['constructor', 'toString'], internalTools: [] }]),
       mcpCatalog: { notes },
     });
     await say(harness, 'a');
@@ -264,7 +264,7 @@ describe('Harness and the bot source', () => {
       bus,
       store,
       drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes'] }]),
+      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes'], internalTools: [] }]),
     });
     await say(harness, 'a');
     expect(inputs[0]!.mcpServers).toEqual([]);
@@ -300,7 +300,7 @@ describe('Harness sessions and edited instructions', () => {
   // Measured on the claude CLI: a resumed session keeps the system prompt it was
   // created with and ignores a new one. So new instructions need a new session.
   function mutableBot(instructions: string) {
-    let current: BotConfig = { id: 'a', name: 'A', instructions, model: 'eng/m', mcpServers: [] };
+    let current: BotConfig = { id: 'a', name: 'A', instructions, model: 'eng/m', mcpServers: [], internalTools: [] };
     return {
       source: { list: () => [current], get: (id: string) => (id === 'a' ? current : null) },
       edit: (change: Partial<BotConfig>) => {
@@ -333,7 +333,7 @@ describe('Harness sessions and edited instructions', () => {
     await say(harness, 'a');
     bot.edit({ model: 'eng/big' });
     await say(harness, 'a');
-    bot.edit({ mcpServers: ['notes'] });
+    bot.edit({ mcpServers: ['notes'], internalTools: [] });
     await say(harness, 'a');
 
     expect(eng.received).toEqual([null, 's1', 's1', 's1']);
