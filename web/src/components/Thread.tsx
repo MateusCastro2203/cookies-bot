@@ -28,7 +28,7 @@ export function Thread(props: { bot: BotConfig; thread: ThreadState }) {
   useEffect(() => {
     const el = scroller.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [messages.length, last?.text, last?.status]);
+  }, [messages.length, last?.text, last?.status, last?.tools.length]);
 
   return (
     <div
@@ -50,6 +50,16 @@ export function Thread(props: { bot: BotConfig; thread: ThreadState }) {
                 {message.text}
                 {message.status === 'streaming' && <span className="cursor" aria-label={t.working} />}
               </div>
+              {message.tools.length > 0 && (
+                <ul className="tools" aria-label={t.toolCalls}>
+                  {message.tools.map((tool) => (
+                    <li key={tool.id} className="tool" data-status={tool.status}>
+                      <code>{tool.name}</code>
+                      <span className="tool-status">{t.tool[tool.status]}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {message.status === 'cancelled' && <span className="tag">{t.cancelled}</span>}
               {message.status === 'failed' && (
                 <span className="tag error">

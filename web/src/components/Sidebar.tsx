@@ -9,7 +9,10 @@ export function Sidebar(props: {
   selectedId: string | null;
   activeBotIds: ReadonlySet<string>;
   status: ConnectionStatus;
+  /** False while the bot list has not arrived yet. */
+  loaded: boolean;
   onSelect: (botId: string) => void;
+  onNew: () => void;
 }) {
   const { t, lang, setLang } = useT();
 
@@ -20,7 +23,7 @@ export function Sidebar(props: {
       <nav aria-label={t.bots}>
         <h2>{t.bots}</h2>
         {props.bots.length === 0 ? (
-          <p className="muted">{t.loadingBots}</p>
+          <p className="muted">{props.loaded ? t.noBots : t.loadingBots}</p>
         ) : (
           <ul>
             {props.bots.map((bot) => (
@@ -42,6 +45,11 @@ export function Sidebar(props: {
               </li>
             ))}
           </ul>
+        )}
+        {props.loaded && (
+          <button type="button" className="new-bot" onClick={props.onNew}>
+            + {t.newBot}
+          </button>
         )}
       </nav>
 

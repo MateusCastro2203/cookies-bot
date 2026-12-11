@@ -22,10 +22,19 @@ function fakeApi(histories: Record<string, CanonicalEvent[]> = {}) {
   let onEvent: (e: CanonicalEvent) => void = () => {};
   let onStatus: (s: ConnectionStatus) => void = () => {};
   let sendError: ApiError | null = null;
+  let listed = bots;
+  const unused = async (): Promise<never> => {
+    throw new Error('not used by useThreads');
+  };
   const api: Api = {
+    createBot: unused,
+    updateBot: unused,
+    deleteBot: unused,
+    listEngines: unused,
+    listMcpServers: unused,
     async listBots() {
       calls.push('listBots');
-      return bots;
+      return listed;
     },
     async history(threadId) {
       calls.push(`history:${threadId}`);
@@ -52,6 +61,9 @@ function fakeApi(histories: Record<string, CanonicalEvent[]> = {}) {
     calls,
     emit: (e: CanonicalEvent) => act(() => onEvent(e)),
     status: (s: ConnectionStatus) => act(() => onStatus(s)),
+    setBots: (next: typeof bots) => {
+      listed = next;
+    },
     failSendWith: (error: ApiError) => {
       sendError = error;
     },
@@ -114,6 +126,30 @@ describe('useThreads', () => {
     const { result } = renderHook(() => useThreads(fake.api));
     fake.emit(userMessage);
     expect(result.current.threads['dm-a']!.messages[0]).toMatchObject({ role: 'user', text: 'hi' });
+  });
+
+  test('loaded tells "still loading" from "no bots"', async () => {
+    const fake = fakeApi();
+    fake.setBots([]);
+    const { result } = renderHook(() => useThreads(fake.api));
+    expect(result.current.loaded).toBe(false);
+    fake.status('connected');
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.bots).toEqual([]);
+  });
+
+  test('reload picks up a bot created meanwhile, with its history', async () => {
+    const fake = fakeApi();
+    const { result } = renderHook(() => useThreads(fake.api));
+    fake.status('connected');
+    await waitFor(() => expect(result.current.bots).toHaveLength(2));
+
+    const added = { id: 'c', name: 'Bot C', instructions: '', model: 'fake/fast', mcpServers: [] };
+    fake.setBots([...bots, added]);
+    await act(() => result.current.reload());
+
+    expect(result.current.bots.map((bot) => bot.id)).toEqual(['a', 'b', 'c']);
+    expect(fake.calls).toContain('history:dm-c');
   });
 
   test('after reconnecting it fetches the history again', async () => {

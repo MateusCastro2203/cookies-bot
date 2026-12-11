@@ -107,3 +107,41 @@ code { font: 0.82em var(--mono); color: var(--muted); }
   .sidebar ul { flex-direction: row; flex-wrap: wrap; }
   .bubble { max-width: 92%; }
 }
+
+/* Tool calls under a bot message: name plus state in words, never colour alone. */
+.tools { display: flex; flex-direction: column; gap: 3px; padding: 0 4px; }
+.tool { display: flex; align-items: baseline; gap: 8px; font-size: 0.78rem; color: var(--muted); }
+.tool code { color: var(--ink); }
+.tool[data-status="ok"] .tool-status { color: var(--ok); }
+.tool[data-status="error"] .tool-status { color: var(--danger); }
+.tool[data-status="running"] .tool-status { color: var(--warn); }
+
+.new-bot { margin: 6px 0 0; padding: 7px 10px; border: 1px dashed var(--line); border-radius: 8px; background: none; color: var(--muted); text-align: left; font-size: 0.9rem; }
+.new-bot:hover { color: var(--ink); border-color: var(--muted); }
+.edit-bot { margin-left: auto; padding: 3px 12px; border: 1px solid var(--line); border-radius: 7px; background: none; font-size: 0.84rem; }
+.edit-bot:hover { background: var(--sunken); }
+
+/* Bot editor: takes the place of the conversation. */
+.editor { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 24px 28px; display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 640px; margin: 0 auto; border: 0; }
+.editor h1 { margin: 0 0 8px; font-size: 1.15rem; }
+.editor label, .editor legend { font-size: 0.82rem; font-weight: 600; margin-top: 10px; padding: 0; }
+.editor input:not([type="checkbox"]), .editor textarea, .editor select { width: 100%; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font: inherit; }
+.editor textarea { resize: vertical; min-height: 120px; }
+.editor [aria-invalid="true"] { border-color: var(--danger); }
+.editor fieldset { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.editor-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.editor-row > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.editor .check { display: flex; align-items: flex-start; gap: 9px; margin: 0; font-weight: 400; font-size: 0.9rem; }
+.editor .check input { margin-top: 4px; }
+.editor .check span { display: flex; flex-direction: column; }
+.editor .check.stale code { color: var(--danger); }
+.field-hint { margin: 0; font-size: 0.78rem; color: var(--muted); }
+.field-error { margin: 0; font-size: 0.82rem; color: var(--danger); }
+.editor-notice { margin: 0 0 4px; padding: 8px 12px; border-radius: 8px; background: var(--danger-soft); color: var(--danger); font-size: 0.88rem; }
+.editor-actions { display: flex; align-items: center; gap: 10px; margin-top: 18px; flex-wrap: wrap; }
+.editor-actions p { margin: 0; flex-basis: 100%; font-size: 0.9rem; }
+.editor-actions button { height: 38px; padding: 0 18px; border: 0; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.editor-actions button:disabled { opacity: 0.45; cursor: default; }
+.editor-actions button.secondary { background: none; color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); }
+.editor-actions button.danger { background: var(--danger-soft); color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger); }
+.editor-actions .push { margin-left: auto; }

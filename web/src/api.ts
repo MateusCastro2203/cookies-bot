@@ -4,6 +4,10 @@
 
 import type { CanonicalEvent } from '../../src/core/events.ts';
 import type { BotConfig } from '../../src/harness/harness.ts';
+import type { BotInput } from '../../src/registry/registry.ts';
+
+export type EngineInfo = { id: string; installed: boolean; loggedIn: boolean; models: string[] };
+export type McpServerInfo = { name: string; description: { pt: string; en: string } };
 
 export type ApiConfig = { apiBase: string; token: string };
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting';
@@ -14,9 +18,12 @@ const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 10_000];
 export class ApiError extends Error {
   readonly code: string;
   readonly status: number;
+  /** For `invalid_bot`: which field the core refused. */
+  readonly field: string | null;
 
-  constructor(code: string, status: number) {
+  constructor(code: string, status: number, field: string | null = null) {
     super(code);
+    this.field = field;
     this.name = 'ApiError';
     this.code = code;
     this.status = status;
@@ -25,6 +32,11 @@ export class ApiError extends Error {
 
 export type Api = {
   listBots(): Promise<BotConfig[]>;
+  createBot(input: BotInput): Promise<BotConfig>;
+  updateBot(id: string, input: BotInput): Promise<BotConfig>;
+  deleteBot(id: string): Promise<void>;
+  listEngines(): Promise<EngineInfo[]>;
+  listMcpServers(): Promise<McpServerInfo[]>;
   history(threadId: string): Promise<CanonicalEvent[]>;
   send(threadId: string, botId: string, text: string): Promise<{ turnId: string }>;
   cancel(turnId: string): Promise<boolean>;
@@ -70,9 +82,13 @@ export function createApi(cfg: ApiConfig, fetchImpl: typeof fetch = fetch): Api 
     } catch {
       throw new ApiError('network', 0);
     }
-    const body = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    const body = (await response.json().catch(() => null)) as { error?: unknown; field?: unknown } | null;
     if (!response.ok) {
-      throw new ApiError(typeof body?.error === 'string' ? body.error : 'internal', response.status);
+      throw new ApiError(
+        typeof body?.error === 'string' ? body.error : 'internal',
+        response.status,
+        typeof body?.field === 'string' ? body.field : null,
+      );
     }
     if (body === null) throw new ApiError('internal', response.status);
     return body as T;
@@ -81,6 +97,27 @@ export function createApi(cfg: ApiConfig, fetchImpl: typeof fetch = fetch): Api 
   return {
     async listBots() {
       return (await request<{ bots: BotConfig[] }>('/bots')).bots;
+    },
+
+    async createBot(input) {
+      return (await request<{ bot: BotConfig }>('/bots', { method: 'POST', body: JSON.stringify(input) })).bot;
+    },
+
+    async updateBot(id, input) {
+      const path = `/bots/${encodeURIComponent(id)}`;
+      return (await request<{ bot: BotConfig }>(path, { method: 'PUT', body: JSON.stringify(input) })).bot;
+    },
+
+    async deleteBot(id) {
+      await request<{ deleted: boolean }>(`/bots/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    },
+
+    async listEngines() {
+      return (await request<{ engines: EngineInfo[] }>('/engines')).engines;
+    },
+
+    async listMcpServers() {
+      return (await request<{ servers: McpServerInfo[] }>('/mcp-servers')).servers;
     },
 
     async history(threadId) {

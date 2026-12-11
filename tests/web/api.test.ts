@@ -139,3 +139,61 @@ describe('createApi', () => {
     vi.useRealTimers();
   });
 });
+
+describe('createApi: bots, engines and MCP servers', () => {
+  const input = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'] };
+  const bot = { id: 'helper', ...input };
+
+  function recording(status: number, body: unknown) {
+    const fetchMock = vi.fn(async () => jsonResponse(status, body));
+    const api = createApi(cfg, fetchMock as unknown as typeof fetch);
+    const call = () => fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    return { api, call };
+  }
+
+  test('createBot posts the bot and returns the one the core created', async () => {
+    const { api, call } = recording(201, { bot });
+    expect(await api.createBot(input)).toEqual(bot);
+    const [url, init] = call();
+    expect(url).toBe('http://127.0.0.1:9999/bots');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(init.body as string)).toEqual(input);
+    expect(new Headers(init.headers).get('authorization')).toBe('Bearer secret');
+  });
+
+  test('updateBot puts to the bot, with the id escaped', async () => {
+    const { api, call } = recording(200, { bot });
+    expect(await api.updateBot('a/b', input)).toEqual(bot);
+    const [url, init] = call();
+    expect(url).toBe('http://127.0.0.1:9999/bots/a%2Fb');
+    expect(init.method).toBe('PUT');
+    expect(JSON.parse(init.body as string)).toEqual(input);
+  });
+
+  test('deleteBot sends DELETE', async () => {
+    const { api, call } = recording(200, { deleted: true });
+    await api.deleteBot('helper');
+    const [url, init] = call();
+    expect(url).toBe('http://127.0.0.1:9999/bots/helper');
+    expect(init.method).toBe('DELETE');
+  });
+
+  test('listEngines and listMcpServers return the lists', async () => {
+    const engines = [{ id: 'fake', installed: true, loggedIn: true, models: ['fast'] }];
+    const servers = [{ name: 'notes', description: { pt: 'Notas', en: 'Notes' } }];
+    expect(await recording(200, { engines }).api.listEngines()).toEqual(engines);
+    expect(await recording(200, { servers }).api.listMcpServers()).toEqual(servers);
+  });
+
+  test('an invalid bot rejects with the field the core pointed at', async () => {
+    const { api } = recording(400, { error: 'invalid_bot', field: 'name' });
+    const error = await api.createBot(input).catch((e) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect(error).toMatchObject({ code: 'invalid_bot', status: 400, field: 'name' });
+  });
+
+  test('other errors carry no field', async () => {
+    const { api } = recording(409, { error: 'bot_busy' });
+    expect(await api.deleteBot('a').catch((e) => e)).toMatchObject({ code: 'bot_busy', field: null });
+  });
+});

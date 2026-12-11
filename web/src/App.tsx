@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { emptyThread } from '../../src/core/fold.ts';
 import { createApi } from './api.ts';
+import { BotEditor } from './components/BotEditor.tsx';
 import { Composer } from './components/Composer.tsx';
 import { Sidebar } from './components/Sidebar.tsx';
 import { Thread } from './components/Thread.tsx';
@@ -17,7 +18,9 @@ export function App() {
 
 function Chat(props: { apiBase: string; token: string }) {
   const api = useMemo(() => createApi(props), [props.apiBase, props.token]);
-  const { bots, threads, status, send, cancel } = useThreads(api);
+  const { bots, threads, status, loaded, reload, send, cancel } = useThreads(api);
+  /** The editor takes the place of the conversation while open. */
+  const [editing, setEditing] = useState<{ botId: string | null } | null>(null);
   const { t } = useT();
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** One draft per bot, so switching conversations never loses typed text. */
@@ -36,14 +39,39 @@ function Chat(props: { apiBase: string; token: string }) {
         selectedId={selected?.id ?? null}
         activeBotIds={activeBotIds}
         status={status}
-        onSelect={setSelectedId}
+        loaded={loaded}
+        onSelect={(botId) => {
+          setSelectedId(botId);
+          setEditing(null);
+        }}
+        onNew={() => setEditing({ botId: null })}
       />
       <main className="conversation">
-        {selected && thread ? (
+        {editing ? (
+          <BotEditor
+            key={editing.botId ?? 'new'}
+            api={api}
+            bot={bots.find((bot) => bot.id === editing.botId) ?? null}
+            onCancel={() => setEditing(null)}
+            onSaved={(bot) => {
+              setSelectedId(bot.id);
+              setEditing(null);
+              void reload();
+            }}
+            onDeleted={() => {
+              setSelectedId(null);
+              setEditing(null);
+              void reload();
+            }}
+          />
+        ) : selected && thread ? (
           <>
             <header className="conversation-header">
               <h1>{selected.name}</h1>
               <code>{selected.model}</code>
+              <button type="button" className="edit-bot" onClick={() => setEditing({ botId: selected.id })}>
+                {t.editBot}
+              </button>
             </header>
             <Thread key={selected.id} bot={selected} thread={thread} />
             <Composer
@@ -57,7 +85,7 @@ function Chat(props: { apiBase: string; token: string }) {
             />
           </>
         ) : (
-          <p className="notice">{status === 'connected' ? t.noBotSelected : t.loadingBots}</p>
+          <p className="notice">{loaded ? t.noBots : t.loadingBots}</p>
         )}
       </main>
     </div>
