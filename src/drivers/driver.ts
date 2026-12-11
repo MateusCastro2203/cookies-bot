@@ -26,7 +26,9 @@ export type TurnInput = {
 export type DriverOutput =
   | { type: 'text.delta'; data: { text: string } }
   | { type: 'text.done'; data: { text: string } }
-  | { type: 'turn.usage'; data: { inputTokens: number; outputTokens: number } };
+  | { type: 'turn.usage'; data: { inputTokens: number; outputTokens: number } }
+  /** The engine's own id for this conversation. The harness hands it back as `sessionRef` next turn. */
+  | { type: 'session.ref'; data: { sessionRef: string } };
 
 export interface Driver {
   readonly id: string;

@@ -95,6 +95,10 @@ export function foldEvent(state: ThreadState, e: CanonicalEvent): ThreadState {
           : { ...m, status: 'failed', error: e.data.message },
       );
       break;
+
+    case 'session.ref':
+      // Bookkeeping for the harness; nothing on screen changes.
+      return state;
   }
 
   if (messages === null) return state;

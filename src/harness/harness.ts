@@ -227,5 +227,7 @@ function stamp(output: DriverOutput, ctx: EventContext): CanonicalEvent {
       return makeEvent('text.done', ctx, output.data);
     case 'turn.usage':
       return makeEvent('turn.usage', ctx, output.data);
+    case 'session.ref':
+      throw new Error('not wired yet');
   }
 }

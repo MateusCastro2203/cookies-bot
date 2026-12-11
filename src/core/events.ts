@@ -44,6 +44,11 @@ const eventSchema = z.discriminatedUnion('type', [
       message: z.string(),
     }),
   }),
+  z.strictObject({
+    ...base,
+    type: z.literal('session.ref'),
+    data: z.strictObject({ engine: z.string().min(1), sessionRef: z.string().min(1).max(200) }),
+  }),
 ]);
 
 export type EventType =
@@ -53,7 +58,8 @@ export type EventType =
   | 'text.done'
   | 'turn.usage'
   | 'turn.completed'
-  | 'turn.failed';
+  | 'turn.failed'
+  | 'session.ref';
 
 export type EventData = {
   'user.message': { text: string };
@@ -63,6 +69,8 @@ export type EventData = {
   'turn.usage': { inputTokens: number; outputTokens: number };
   'turn.completed': Record<string, never>;
   'turn.failed': { code: 'cancelled' | 'driver_error'; message: string };
+  /** The engine's own conversation id, kept so a later turn can continue it. */
+  'session.ref': { engine: string; sessionRef: string };
 };
 
 export type CanonicalEvent<T extends EventType = EventType> = {
