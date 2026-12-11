@@ -69,7 +69,7 @@ const registry = await BotRegistry.open({
   engines: () => ENGINE_MODELS,
   mcpServers: Object.keys(mcpCatalog),
 });
-const harness = new Harness({ bus, store, drivers, bots: registry, mcpCatalog });
+const harness = new Harness({ bus, store, drivers, bots: registry });
 await harness.recoverInterrupted();
 
 const app = createApp({ harness, bus, registry, drivers, mcpCatalog, token, allowedOrigins });

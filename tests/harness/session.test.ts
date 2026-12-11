@@ -229,47 +229,6 @@ describe('Harness and the bot source', () => {
     await expect(harness.sendMessage({ threadId: 'room', botId: 'a', text: 'hi' })).rejects.toThrow(/unknown bot/);
   });
 
-  test('the MCP servers of the bot reach the driver; one missing from the catalog is skipped', async () => {
-    const { driver, inputs } = recordingDriver();
-    const harness = new Harness({
-      bus,
-      store,
-      drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes', 'vanished'], internalTools: [] }]),
-      mcpCatalog: { notes },
-    });
-
-    await say(harness, 'a');
-
-    expect(inputs[0]!.mcpServers).toEqual([notes]);
-    expect(seen.at(-1)!.type).toBe('turn.completed');
-  });
-
-  test('a server name that is an inherited object property is not treated as a catalog entry', async () => {
-    const { driver, inputs } = recordingDriver();
-    const harness = new Harness({
-      bus,
-      store,
-      drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['constructor', 'toString'], internalTools: [] }]),
-      mcpCatalog: { notes },
-    });
-    await say(harness, 'a');
-    expect(inputs[0]!.mcpServers).toEqual([]);
-  });
-
-  test('without a catalog no bot gets any server', async () => {
-    const { driver, inputs } = recordingDriver();
-    const harness = new Harness({
-      bus,
-      store,
-      drivers: { eng: driver },
-      bots: fixedBots([{ id: 'a', name: 'A', instructions: '', model: 'eng/m', mcpServers: ['notes'], internalTools: [] }]),
-    });
-    await say(harness, 'a');
-    expect(inputs[0]!.mcpServers).toEqual([]);
-  });
-
   test('isBotBusy is true only while that bot has a turn running', async () => {
     let release: () => void = () => {};
     const driver: Driver = {
@@ -326,7 +285,7 @@ describe('Harness sessions and edited instructions', () => {
   test('changing only the name, the model or the servers keeps the session', async () => {
     const eng = sessionDriver('eng', [['s1'], ['s1'], ['s1'], ['s1']]);
     const bot = mutableBot('same');
-    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: bot.source, mcpCatalog: {} });
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: bot.source });
 
     await say(harness, 'a');
     bot.edit({ name: 'Renamed' });

@@ -63,7 +63,7 @@ async function build(delayMs = 0, limit?: BotConfig[]) {
     engines: () => ({ fake: ['fast', 'careful'] }),
     mcpServers: ['notes'],
   });
-  harness = new Harness({ bus, store: new ThreadStore(root), drivers, bots: registry, mcpCatalog: { notes: notesEntry } });
+  harness = new Harness({ bus, store: new ThreadStore(root), drivers, bots: registry });
   app = createApp({ harness, bus, registry, drivers, mcpCatalog: { notes: notesEntry }, token: TOKEN, allowedOrigins: [ORIGIN] });
 }
 

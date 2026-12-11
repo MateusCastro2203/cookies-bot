@@ -8,13 +8,15 @@ import type { EventBus } from '../core/bus.ts';
 import {
   makeEvent,
   parseEvent,
+  TASK_MAX_CHARS,
   THREAD_ID_RE,
   type CanonicalEvent,
   type EventContext,
 } from '../core/events.ts';
 import { foldThread } from '../core/fold.ts';
 import { InvalidThreadIdError, type ThreadStore } from '../core/store.ts';
-import type { Driver, DriverOutput, McpServerSpec } from '../drivers/driver.ts';
+import type { Driver, DriverOutput } from '../drivers/driver.ts';
+import { TurnTokens, type TurnGrant } from '../gateway/tokens.ts';
 import { UnknownBotError, type BotConfig, type BotSource } from '../registry/registry.ts';
 
 export { UnknownBotError, type BotConfig, type BotSource };
@@ -42,6 +44,36 @@ export class TurnActiveError extends Error {
   }
 }
 
+/** A delegation that was refused or did not produce an answer. The message is written for the model to read. */
+export class DelegationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DelegationError';
+  }
+}
+
+/** Refused because of the depth or the number of child turns. */
+export class DelegationLimitError extends DelegationError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'DelegationLimitError';
+  }
+}
+
+export type DelegationLimits = {
+  /** How deep delegation goes: 2 means root, child, grandchild. */
+  maxDepth: number;
+  /** Child turns one request may start, counting every level. */
+  maxChildren: number;
+  childTimeoutMs: number;
+};
+
+const DEFAULT_LIMITS: DelegationLimits = { maxDepth: 2, maxChildren: 8, childTimeoutMs: 10 * 60_000 };
+
+type TurnRequest = { engine: string; prompt: string; model: string; systemPrompt: string };
+type TurnScope = { rootTurnId: string; depth: number; child: boolean };
+type TurnOutcome = { ok: true; text: string } | { ok: false; cancelled: boolean; message: string };
+
 type ActiveTurn = {
   threadId: string;
   botId: string;
@@ -55,9 +87,18 @@ type HarnessDeps = {
   store: ThreadStore;
   drivers: Record<string, Driver>;
   bots: BotSource;
-  /** MCP servers a bot may name. Optional: without it no bot gets any. */
-  mcpCatalog?: Record<string, McpServerSpec>;
+  /** Shared with the gateway, which uses the token to know which turn is calling. */
+  tokens?: TurnTokens;
+  /** Where the gateway listens; null while it is not up (then turns get no tools). */
+  gatewayUrl?: () => string | null;
+  limits?: Partial<DelegationLimits>;
 };
+
+function abortError(): Error {
+  const error = new Error('the turn was cancelled');
+  error.name = 'AbortError';
+  return error;
+}
 
 function isAbort(error: unknown): boolean {
   return error instanceof Error && error.name === 'AbortError';
@@ -72,9 +113,14 @@ export class Harness {
   private readonly store: ThreadStore;
   private readonly drivers: Record<string, Driver>;
   private readonly bots: BotSource;
-  private readonly mcpCatalog: Record<string, McpServerSpec>;
-  /** threadId -> its turn. A thread runs at most one turn at a time. */
+  private readonly tokens: TurnTokens;
+  private readonly gatewayUrl: () => string | null;
+  private readonly limits: DelegationLimits;
+  /** Root turn id -> how many child turns it has started so far. Present only while the root runs. */
+  private readonly roots = new Map<string, number>();
+  /** threadId -> its root turn. A thread runs at most one root turn at a time. */
   private readonly activeByThread = new Map<string, { turnId: string; botId: string }>();
+  /** Every running turn, root or child. */
   private readonly turns = new Map<string, ActiveTurn>();
   /** Last engine session per thread + bot + engine. Filled from disk once per thread, then kept current by emit. */
   private readonly sessions = new Map<string, { sessionRef: string; instructionsHash: string | null }>();
@@ -85,7 +131,9 @@ export class Harness {
     this.store = deps.store;
     this.drivers = deps.drivers;
     this.bots = deps.bots;
-    this.mcpCatalog = deps.mcpCatalog ?? {};
+    this.tokens = deps.tokens ?? new TurnTokens();
+    this.gatewayUrl = deps.gatewayUrl ?? (() => null);
+    this.limits = { ...DEFAULT_LIMITS, ...deps.limits };
   }
 
   listBots(): BotConfig[] {
@@ -97,6 +145,8 @@ export class Harness {
     // activeByThread, not turns: a thread is reserved as soon as a message is
     // accepted, a moment before the turn itself is registered.
     for (const active of this.activeByThread.values()) if (active.botId === botId) return true;
+    // A bot doing a task another bot delegated is busy too.
+    for (const turn of this.turns.values()) if (turn.botId === botId) return true;
     return false;
   }
 
@@ -118,19 +168,14 @@ export class Harness {
     const bot = this.bots.get(botId);
     if (!bot) throw new UnknownBotError(`unknown bot: ${botId}`);
 
-    const separator = bot.model.indexOf('/');
-    const engine = bot.model.slice(0, separator);
-    const model = bot.model.slice(separator + 1);
-    const driver = separator > 0 && Object.hasOwn(this.drivers, engine) ? this.drivers[engine] : undefined;
-    if (!driver || model === '') {
-      throw new EngineUnavailableError(`bot ${botId} points to an engine that is not available: ${bot.model}`);
-    }
+    const { engine, model, driver } = this.engineOf(bot);
 
     // Reserve the thread before the first await. Two sendMessage calls made in
     // the same tick would otherwise both pass this check and start two turns.
     if (this.activeByThread.has(threadId)) throw new TurnActiveError(threadId);
     const turnId = randomUUID();
     this.activeByThread.set(threadId, { turnId, botId });
+    this.roots.set(turnId, 0);
 
     const ctx: EventContext = { threadId, turnId, botId };
     try {
@@ -138,21 +183,104 @@ export class Harness {
       await this.emit(makeEvent('turn.started', ctx, { engine, model }));
     } catch (error) {
       this.activeByThread.delete(threadId);
+      this.roots.delete(turnId);
       throw error;
     }
 
     const controller = new AbortController();
-    const finished = this.runTurn(driver, ctx, controller, {
-      engine,
-      prompt: text,
-      model,
-      systemPrompt: bot.instructions,
-      // A server that left the catalog is skipped: the bot still answers, without that tool.
-      mcpServers: bot.mcpServers.flatMap((name) => (Object.hasOwn(this.mcpCatalog, name) ? [this.mcpCatalog[name]!] : [])),
-    });
+    const finished = this.execute(
+      driver,
+      { threadId, turnId, botId },
+      controller,
+      { engine, prompt: text, model, systemPrompt: bot.instructions },
+      { rootTurnId: turnId, depth: 0, child: false },
+    ).then(() => undefined);
     this.turns.set(turnId, { threadId, botId, controller, finished });
 
     return { turnId };
+  }
+
+  /**
+   * Runs a task for another bot inside the request that `parent` belongs to,
+   * and resolves with that bot's final answer.
+   *
+   * The child is a normal turn in the same thread, with three differences: it
+   * has no user message (the task is its prompt), it always starts a fresh
+   * engine session (it sees only the task, not the conversation), and it ends
+   * when its parent ends. Rejects with a DelegationError when it is refused,
+   * fails or is cancelled.
+   */
+  async runChildTurn(parent: TurnGrant, input: { botId: string; task: string }, signal?: AbortSignal): Promise<string> {
+    const { botId, task } = input;
+    if (typeof task !== 'string' || task.trim() === '' || task.length > TASK_MAX_CHARS) {
+      throw new DelegationError(`task must be 1 to ${TASK_MAX_CHARS} characters`);
+    }
+    if (typeof botId !== 'string' || botId === parent.botId) throw new DelegationError('a bot cannot delegate to itself');
+    const bot = this.bots.get(botId);
+    if (!bot) throw new UnknownBotError(`unknown bot: ${botId}`);
+    const { engine, model, driver } = this.engineOf(bot);
+
+    if (parent.signal.aborted || signal?.aborted) throw new DelegationError('the turn that asked was cancelled');
+    const used = this.roots.get(parent.rootTurnId);
+    if (used === undefined || !this.turns.has(parent.turnId)) throw new DelegationError('the turn that asked is over');
+    const depth = parent.depth + 1;
+    if (depth > this.limits.maxDepth) {
+      throw new DelegationLimitError(`delegation is limited to ${this.limits.maxDepth} levels`);
+    }
+    if (used >= this.limits.maxChildren) {
+      throw new DelegationLimitError(`one request can delegate at most ${this.limits.maxChildren} times`);
+    }
+    // Counted before the first await: two delegations asked at once cannot both take the last slot.
+    this.roots.set(parent.rootTurnId, used + 1);
+
+    const turnId = randomUUID();
+    const ctx = { threadId: parent.threadId, turnId, botId };
+    const controller = new AbortController();
+    let timedOut = false;
+    const stop = () => controller.abort();
+    parent.signal.addEventListener('abort', stop, { once: true });
+    signal?.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, this.limits.childTimeoutMs);
+
+    let markFinished = () => {};
+    const finished = new Promise<void>((resolve) => (markFinished = resolve));
+    this.turns.set(turnId, { threadId: parent.threadId, botId, controller, finished });
+    try {
+      await this.emit(makeEvent('turn.started', ctx, { engine, model, parentTurnId: parent.turnId, task }));
+      const outcome = await this.execute(
+        driver,
+        ctx,
+        controller,
+        { engine, prompt: task, model, systemPrompt: bot.instructions },
+        { rootTurnId: parent.rootTurnId, depth, child: true },
+        () => (timedOut ? 'the delegated task took too long' : null),
+      );
+      if (outcome.ok) return outcome.text;
+      throw new DelegationError(
+        outcome.cancelled ? 'the delegated task was cancelled' : `the delegated task failed: ${outcome.message}`,
+      );
+    } finally {
+      clearTimeout(timer);
+      parent.signal.removeEventListener('abort', stop);
+      signal?.removeEventListener('abort', stop);
+      this.turns.delete(turnId);
+      markFinished();
+    }
+  }
+
+  /** Splits "engine/model" and finds the driver; the bot may point to an engine this machine does not have. */
+  private engineOf(bot: BotConfig): { engine: string; model: string; driver: Driver } {
+    const separator = bot.model.indexOf('/');
+    const engine = bot.model.slice(0, separator);
+    const model = bot.model.slice(separator + 1);
+    const driver = separator > 0 && Object.hasOwn(this.drivers, engine) ? this.drivers[engine] : undefined;
+    if (!driver || model === '') {
+      throw new EngineUnavailableError(`bot ${bot.id} points to an engine that is not available: ${bot.model}`);
+    }
+    return { engine, model, driver };
   }
 
   /** Asks a running turn to stop. Returns false if it does not exist or already ended. */
@@ -174,15 +302,17 @@ export class Harness {
     for (const threadId of await this.store.listThreads()) {
       if (this.activeByThread.has(threadId)) continue;
       const state = foldThread(threadId, await this.store.read(threadId));
-      const open = state.messages.find((m) => m.role === 'bot' && m.status === 'streaming');
-      if (!open) continue;
-      await this.emit(
-        makeEvent('turn.failed', { threadId, turnId: open.id, botId: open.botId }, {
-          code: 'driver_error',
-          message: 'the core stopped before this turn finished',
-        }),
-      );
-      recovered += 1;
+      // Children first, the root last: each ending then applies to a turn still open.
+      const open = state.messages.filter((m) => m.role === 'bot' && m.status === 'streaming').reverse();
+      for (const message of open) {
+        await this.emit(
+          makeEvent('turn.failed', { threadId, turnId: message.id, botId: message.botId }, {
+            code: 'driver_error',
+            message: 'the core stopped before this turn finished',
+          }),
+        );
+        recovered += 1;
+      }
     }
     return recovered;
   }
@@ -229,8 +359,11 @@ export class Harness {
     });
   }
 
-  /** Persist first, publish second: what a subscriber saw live is exactly what a replay returns. */
-  private async emit(event: CanonicalEvent): Promise<void> {
+  /**
+   * Persist first, publish second: what a subscriber saw live is exactly what a replay returns.
+   * Public because the gateway records tool calls through here too.
+   */
+  async emit(event: CanonicalEvent): Promise<void> {
     // The store validates when it reads. Validating here too means an event a
     // replay would drop is never written or shown in the first place.
     try {
@@ -243,30 +376,58 @@ export class Harness {
     this.bus.publish(event);
   }
 
-  private async runTurn(
+  /**
+   * Runs one turn, root or child, from the driver's first output to the
+   * turn.completed or turn.failed that ends it. Never rejects.
+   */
+  private async execute(
     driver: Driver,
-    ctx: EventContext,
+    ctx: { threadId: string; turnId: string; botId: string },
     controller: AbortController,
-    request: { engine: string; prompt: string; model: string; systemPrompt: string; mcpServers: McpServerSpec[] },
-  ): Promise<void> {
+    request: TurnRequest,
+    scope: TurnScope,
+    /** Why the turn was stopped, when it was not a plain cancel. */
+    stopReason: () => string | null = () => null,
+  ): Promise<TurnOutcome> {
     const { engine, ...turn } = request;
     const instructionsHash = hashInstructions(turn.systemPrompt);
+    // The token lives exactly as long as the turn: issued here, revoked in the finally below.
+    const token = this.tokens.issue({
+      threadId: ctx.threadId,
+      turnId: ctx.turnId,
+      botId: ctx.botId,
+      rootTurnId: scope.rootTurnId,
+      depth: scope.depth,
+      signal: controller.signal,
+    });
+    let streamed = '';
+    let final: string | null = null;
     try {
+      const url = this.gatewayUrl();
       const outputs = driver.runTurn({
         ...turn,
-        mcpEndpoint: null,
-        sessionRef: await this.lastSessionRef(ctx, engine, instructionsHash),
+        mcpServers: [],
+        mcpEndpoint: url === null ? null : { url, token },
+        // A child sees only its task: it never continues an earlier session.
+        sessionRef: scope.child ? null : await this.lastSessionRef(ctx, engine, instructionsHash),
         signal: controller.signal,
       });
       for await (const output of outputs) {
+        // A cancelled turn records nothing more, even if the driver keeps talking.
+        if (controller.signal.aborted) throw abortError();
+        if (output.type === 'text.delta') streamed += output.data.text;
+        if (output.type === 'text.done') final = output.data.text;
+        // Nor is a child's session remembered: the next task starts fresh too.
+        if (scope.child && output.type === 'session.ref') continue;
         await this.emit(stamp(output, ctx, engine, instructionsHash));
       }
       await this.emit(makeEvent('turn.completed', ctx, {}));
+      return { ok: true, text: final ?? streamed };
     } catch (error) {
-      const failed = makeEvent('turn.failed', ctx, {
-        code: isAbort(error) ? 'cancelled' : 'driver_error',
-        message: messageOf(error),
-      });
+      const reason = stopReason();
+      const cancelled = reason === null && isAbort(error);
+      const message = reason ?? messageOf(error);
+      const failed = makeEvent('turn.failed', ctx, { code: cancelled ? 'cancelled' : 'driver_error', message });
       try {
         await this.emit(failed);
       } catch (persistError) {
@@ -275,10 +436,17 @@ export class Harness {
         console.error('harness: could not persist turn.failed', persistError);
         this.bus.publish(failed);
       }
+      return { ok: false, cancelled, message };
     } finally {
+      this.tokens.revoke(token);
+      // Whatever this turn started (child turns) ends with it.
+      controller.abort();
       // Whatever happened, the thread is free again and the turn is forgotten.
-      if (ctx.turnId !== null) this.turns.delete(ctx.turnId);
-      if (this.activeByThread.get(ctx.threadId)?.turnId === ctx.turnId) this.activeByThread.delete(ctx.threadId);
+      this.turns.delete(ctx.turnId);
+      if (!scope.child) {
+        this.roots.delete(ctx.turnId);
+        if (this.activeByThread.get(ctx.threadId)?.turnId === ctx.turnId) this.activeByThread.delete(ctx.threadId);
+      }
     }
   }
 }
