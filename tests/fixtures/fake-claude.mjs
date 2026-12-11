@@ -105,6 +105,10 @@ switch (mode) {
     await sleep(5_000);
     break;
 
+  case 'tools':
+    process.stdout.write(fixture('tools').replaceAll('sess-fixture-0001', sessionId));
+    break;
+
   case 'crash':
     process.stderr.write('boom\n');
     process.exitCode = 3;

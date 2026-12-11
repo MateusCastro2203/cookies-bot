@@ -10,6 +10,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir } from 'node:fs/promises';
+import { TOOL_ID_MAX_CHARS, TOOL_INPUT_MAX_CHARS, TOOL_PREVIEW_MAX_CHARS } from '../core/events.ts';
 import type { Driver, DriverOutput, ProbeResult, TurnInput } from './driver.ts';
 
 export type ClaudeDriverOptions = {
@@ -66,6 +67,8 @@ const BLOCKED_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_USE_', 'COOKIES_'];
  * file written as "@/path" in a prompt. Denying Read stops that too (measured
  * on 2.1.341), so the bot really cannot see files.
  */
+/** A server name ends up inside a flag value (`mcp__<name>`), so its shape is checked here too. */
+const MCP_SERVER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
 const SETTINGS = JSON.stringify({ permissions: { deny: ['Read'] } });
 
 export type ClaudeTurnState = {
@@ -74,6 +77,8 @@ export type ClaudeTurnState = {
   sessionRef: string | null;
   /** True once a successful result line was seen. */
   finished: boolean;
+  /** Tool calls seen this turn, so each is reported once and results match a request. */
+  tools: Map<string, 'requested' | 'done'>;
 };
 
 export type ClaudeLineResult =
@@ -91,6 +96,56 @@ function tokenCount(value: unknown): number {
 }
 
 const NOTHING: ClaudeLineResult = { kind: 'outputs', outputs: [] };
+
+/** `mcp__notes__read_note` → `notes · read_note`. */
+function displayToolName(name: string): string {
+  const match = /^mcp__(.+?)__(.+)$/.exec(name);
+  return (match ? `${match[1]} · ${match[2]}` : name).slice(0, TOOL_ID_MAX_CHARS);
+}
+
+/** A tool result's content is either a string or a list of blocks; only text is kept. */
+function resultText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .filter((block): block is Json => isRecord(block) && block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('\n');
+}
+
+function contentBlocks(line: Json): Json[] {
+  const content = isRecord(line.message) ? line.message.content : null;
+  return Array.isArray(content) ? content.filter(isRecord) : [];
+}
+
+/** The model asked for tools: the complete input is on the `assistant` line. */
+function toolRequests(state: ClaudeTurnState, line: Json): DriverOutput[] {
+  const outputs: DriverOutput[] = [];
+  for (const block of contentBlocks(line)) {
+    const { id, name } = block;
+    if (block.type !== 'tool_use' || typeof id !== 'string' || id === '' || id.length > TOOL_ID_MAX_CHARS) continue;
+    if (typeof name !== 'string' || name === '' || state.tools.has(id)) continue;
+    state.tools.set(id, 'requested');
+    const input = (JSON.stringify(block.input ?? {}) ?? '{}').slice(0, TOOL_INPUT_MAX_CHARS);
+    outputs.push({ type: 'tool.requested', data: { toolId: id, name: displayToolName(name), input } });
+  }
+  return outputs;
+}
+
+/** The engine ran the tools: results come back on a `user` line. */
+function toolResults(state: ClaudeTurnState, line: Json): DriverOutput[] {
+  const outputs: DriverOutput[] = [];
+  for (const block of contentBlocks(line)) {
+    const id = block.tool_use_id;
+    if (block.type !== 'tool_result' || typeof id !== 'string' || state.tools.get(id) !== 'requested') continue;
+    state.tools.set(id, 'done');
+    outputs.push({
+      type: 'tool.result',
+      data: { toolId: id, ok: block.is_error !== true, preview: resultText(block.content).slice(0, TOOL_PREVIEW_MAX_CHARS) },
+    });
+  }
+  return outputs;
+}
 
 /**
  * One parsed stdout line → what the driver emits for it. Updates `state`.
@@ -110,12 +165,24 @@ export function translateClaudeLine(state: ClaudeTurnState, line: unknown): Clau
 
   if (line.type === 'stream_event') {
     const event = line.event;
-    if (!isRecord(event) || event.type !== 'content_block_delta' || !isRecord(event.delta)) return NOTHING;
+    if (!isRecord(event)) return NOTHING;
+    if (event.type === 'content_block_start') {
+      // A turn with tools has several text blocks. Without a separator the
+      // text before a tool call would run straight into the text after it.
+      const startsText = isRecord(event.content_block) && event.content_block.type === 'text';
+      if (!startsText || state.text === '') return NOTHING;
+      state.text += '\n\n';
+      return { kind: 'outputs', outputs: [{ type: 'text.delta', data: { text: '\n\n' } }] };
+    }
+    if (event.type !== 'content_block_delta' || !isRecord(event.delta)) return NOTHING;
     const { type, text } = event.delta;
     if (type !== 'text_delta' || typeof text !== 'string' || text === '') return NOTHING;
     state.text += text;
     return { kind: 'outputs', outputs: [{ type: 'text.delta', data: { text } }] };
   }
+
+  if (line.type === 'assistant') return { kind: 'outputs', outputs: toolRequests(state, line) };
+  if (line.type === 'user') return { kind: 'outputs', outputs: toolResults(state, line) };
 
   if (line.type === 'result') {
     if (state.finished) return NOTHING;
@@ -150,7 +217,7 @@ export function translateClaudeLine(state: ClaudeTurnState, line: unknown): Clau
 
 /** Arguments for one turn. The prompt is not here: it goes through stdin. */
 export function buildClaudeArgs(
-  input: Pick<TurnInput, 'model' | 'systemPrompt' | 'sessionRef'>,
+  input: Pick<TurnInput, 'model' | 'systemPrompt' | 'sessionRef' | 'mcpServers'>,
   newSessionId: string,
 ): string[] {
   const args = [
@@ -167,6 +234,17 @@ export function buildClaudeArgs(
     '--strict-mcp-config',
     '--settings', SETTINGS,
   ];
+  if (input.mcpServers.length > 0) {
+    const servers: Record<string, { command: string; args: string[]; env: Record<string, string> }> = {};
+    for (const server of input.mcpServers) {
+      if (!MCP_SERVER_NAME_RE.test(server.name)) throw new Error(`invalid MCP server name: ${JSON.stringify(server.name)}`);
+      servers[server.name] = { command: server.command, args: server.args, env: server.env };
+    }
+    // Passthrough: the CLI starts these servers and talks MCP to them itself.
+    args.push('--mcp-config', JSON.stringify({ mcpServers: servers }));
+    // MCP tools are denied unless allowed; allow exactly the servers this bot was given.
+    args.push('--allowedTools', Object.keys(servers).map((name) => `mcp__${name}`).join(','));
+  }
   if (input.systemPrompt !== '') args.push('--system-prompt', input.systemPrompt);
   if (input.sessionRef !== null && SESSION_REF_RE.test(input.sessionRef)) args.push('--resume', input.sessionRef);
   else args.push('--session-id', newSessionId);
@@ -300,7 +378,10 @@ export class ClaudeDriver implements Driver {
 
     const args = [
       ...this.commandArgs,
-      ...buildClaudeArgs({ model: input.model, systemPrompt: input.systemPrompt, sessionRef }, randomUUID()),
+      ...buildClaudeArgs(
+        { model: input.model, systemPrompt: input.systemPrompt, sessionRef, mcpServers: input.mcpServers },
+        randomUUID(),
+      ),
     ];
     const child = spawn(this.command, args, {
       cwd: this.cwd,
@@ -354,7 +435,7 @@ export class ClaudeDriver implements Driver {
     const onAbort = () => push({ kind: 'abort' });
     input.signal.addEventListener('abort', onAbort, { once: true });
 
-    const state: ClaudeTurnState = { text: '', sessionRef: null, finished: false };
+    const state: ClaudeTurnState = { text: '', sessionRef: null, finished: false, tools: new Map() };
     let failure: string | null = null;
     let giveUp: ReturnType<typeof setTimeout> | null = null;
 

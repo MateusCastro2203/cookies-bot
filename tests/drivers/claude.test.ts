@@ -19,7 +19,7 @@ async function fixtureLines(name: string): Promise<unknown[]> {
   return text.trimEnd().split('\n').map((line) => JSON.parse(line));
 }
 
-const newState = (): ClaudeTurnState => ({ text: '', sessionRef: null, finished: false });
+const newState = (): ClaudeTurnState => ({ text: '', sessionRef: null, finished: false, tools: new Map() });
 
 function outputsOf(state: ClaudeTurnState, line: unknown): DriverOutput[] {
   const result = translateClaudeLine(state, line);
@@ -116,8 +116,138 @@ describe('translateClaudeLine', () => {
   );
 });
 
+describe('translateClaudeLine with tools', () => {
+  const toolUse = (id: string, name: string, input: unknown) => ({
+    type: 'assistant',
+    message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] },
+  });
+  const toolResult = (id: string, content: unknown, isError = false) => ({
+    type: 'user',
+    message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content, ...(isError ? { is_error: true } : {}) }] },
+  });
+  const textStart = { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } };
+
+  test('the recorded turn with tools reports each call and its result, then the answer', async () => {
+    const state = newState();
+    const outputs = (await fixtureLines('tools')).flatMap((line) => outputsOf(state, line));
+
+    const tools = outputs.filter((o) => o.type === 'tool.requested' || o.type === 'tool.result');
+    expect(tools.map((o) => `${o.type}:${o.data.toolId}`)).toEqual([
+      'tool.requested:tool-1',
+      'tool.result:tool-1',
+      'tool.requested:tool-2',
+      'tool.result:tool-2',
+      'tool.requested:tool-3',
+      'tool.result:tool-3',
+      'tool.requested:tool-4',
+      'tool.result:tool-4',
+    ]);
+    expect(tools[0]).toEqual({ type: 'tool.requested', data: { toolId: 'tool-1', name: 'notes · list_notes', input: '{}' } });
+    expect(tools[2]).toMatchObject({ data: { name: 'notes · read_note', input: '{"name":"segunda.md"}' } });
+    expect(tools[1]).toEqual({ type: 'tool.result', data: { toolId: 'tool-1', ok: true, preview: 'segunda.md\nterca.md' } });
+    expect(tools.at(-1)).toEqual({ type: 'tool.result', data: { toolId: 'tool-4', ok: false, preview: 'note not found' } });
+
+    const streamed = outputs.filter((o) => o.type === 'text.delta').map((o) => o.data.text).join('');
+    const done = outputs.find((o) => o.type === 'text.done');
+    expect(done).toEqual({ type: 'text.done', data: { text: streamed } });
+    expect(streamed).toContain('piloto');
+    expect(outputs.at(-1)!.type).toBe('turn.usage');
+  });
+
+  test('the same tool_use seen twice is reported once', () => {
+    const state = newState();
+    expect(outputsOf(state, toolUse('u1', 'mcp__notes__list_notes', {}))).toHaveLength(1);
+    expect(outputsOf(state, toolUse('u1', 'mcp__notes__list_notes', {}))).toEqual([]);
+  });
+
+  test('a result for a tool that was never requested, or already answered, is ignored', () => {
+    const state = newState();
+    expect(outputsOf(state, toolResult('ghost', 'x'))).toEqual([]);
+    outputsOf(state, toolUse('u1', 'mcp__notes__list_notes', {}));
+    expect(outputsOf(state, toolResult('u1', 'x'))).toHaveLength(1);
+    expect(outputsOf(state, toolResult('u1', 'x'))).toEqual([]);
+  });
+
+  test('long input and long results are cut to fit the event limits', () => {
+    const state = newState();
+    const [requested] = outputsOf(state, toolUse('u1', 'mcp__notes__read_note', { name: 'x'.repeat(5_000) }));
+    expect(requested!.type === 'tool.requested' && requested!.data.input.length).toBe(2_000);
+    const [result] = outputsOf(state, toolResult('u1', [{ type: 'text', text: 'y'.repeat(5_000) }]));
+    expect(result!.type === 'tool.result' && result!.data.preview.length).toBe(500);
+  });
+
+  test('result content may be a string, a list of text blocks, or something else', () => {
+    const state = newState();
+    for (const id of ['a', 'b', 'c']) outputsOf(state, toolUse(id, 'mcp__notes__x', {}));
+    expect(outputsOf(state, toolResult('a', 'plain'))[0]).toMatchObject({ data: { preview: 'plain' } });
+    expect(outputsOf(state, toolResult('b', [{ type: 'text', text: 'one' }, { type: 'image' }, { type: 'text', text: 'two' }]))[0]).toMatchObject({
+      data: { preview: 'one\ntwo' },
+    });
+    expect(outputsOf(state, toolResult('c', null))[0]).toMatchObject({ data: { ok: true, preview: '' } });
+  });
+
+  test('tool names lose the mcp prefix; other names are kept', () => {
+    const state = newState();
+    expect(outputsOf(state, toolUse('a', 'mcp__notes__read_note', {}))[0]).toMatchObject({ data: { name: 'notes · read_note' } });
+    expect(outputsOf(state, toolUse('b', 'mcp__my-server__tool__with__parts', {}))[0]).toMatchObject({ data: { name: 'my-server · tool__with__parts' } });
+    expect(outputsOf(state, toolUse('c', 'SomethingElse', {}))[0]).toMatchObject({ data: { name: 'SomethingElse' } });
+  });
+
+  test('a tool_use without a usable id or name is ignored', () => {
+    const state = newState();
+    expect(outputsOf(state, toolUse('', 'mcp__notes__x', {}))).toEqual([]);
+    expect(outputsOf(state, { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'u1' }] } })).toEqual([]);
+    expect(outputsOf(state, { type: 'assistant', message: { content: 'not a list' } })).toEqual([]);
+    expect(outputsOf(state, { type: 'user', message: null })).toEqual([]);
+  });
+
+  test('a second text block is separated from the first by a blank line', () => {
+    const state = newState();
+    expect(outputsOf(state, textStart)).toEqual([]);
+    outputsOf(state, delta('Let me check.'));
+    expect(outputsOf(state, textStart)).toEqual([{ type: 'text.delta', data: { text: '\n\n' } }]);
+    outputsOf(state, delta('Done.'));
+    const outputs = outputsOf(state, { type: 'result', is_error: false, result: 'Done.' });
+    expect(outputs[0]).toEqual({ type: 'text.done', data: { text: 'Let me check.\n\nDone.' } });
+  });
+});
+
+describe('buildClaudeArgs with MCP servers', () => {
+  const base = { model: 'haiku', systemPrompt: '', sessionRef: null };
+  const notes = { name: 'notes', command: '/usr/bin/node', args: ['/repo/mcp-servers/notes.mjs'], env: { NOTES_DIR: '/repo/notes' } };
+  const other = { name: 'other-1', command: '/bin/other', args: [], env: {} };
+  const valueAfter = (args: string[], flag: string) => args[args.indexOf(flag) + 1];
+
+  test('no servers: no --mcp-config and no --allowedTools', () => {
+    const args = buildClaudeArgs({ ...base, mcpServers: [] }, 'id');
+    expect(args).not.toContain('--mcp-config');
+    expect(args).not.toContain('--allowedTools');
+    expect(args).toContain('--strict-mcp-config');
+  });
+
+  test('one server: its recipe goes in --mcp-config and its tools are allowed', () => {
+    const args = buildClaudeArgs({ ...base, mcpServers: [notes] }, 'id');
+    expect(JSON.parse(valueAfter(args, '--mcp-config')!)).toEqual({
+      mcpServers: { notes: { command: '/usr/bin/node', args: ['/repo/mcp-servers/notes.mjs'], env: { NOTES_DIR: '/repo/notes' } } },
+    });
+    expect(valueAfter(args, '--allowedTools')).toBe('mcp__notes');
+    expect(args).toContain('--strict-mcp-config');
+    expect(valueAfter(args, '--tools')).toBe('');
+  });
+
+  test('two servers are both configured and allowed', () => {
+    const args = buildClaudeArgs({ ...base, mcpServers: [notes, other] }, 'id');
+    expect(Object.keys(JSON.parse(valueAfter(args, '--mcp-config')!).mcpServers)).toEqual(['notes', 'other-1']);
+    expect(valueAfter(args, '--allowedTools')).toBe('mcp__notes,mcp__other-1');
+  });
+
+  test.each([['--evil'], ['Notes'], ['a b'], [''], ['a,b'], ['x'.repeat(41)]])('a server named %j is refused', (name) => {
+    expect(() => buildClaudeArgs({ ...base, mcpServers: [{ ...notes, name }] }, 'id')).toThrow(/invalid MCP server name/);
+  });
+});
+
 describe('buildClaudeArgs', () => {
-  const base = { model: 'haiku', systemPrompt: 'be brief', sessionRef: null };
+  const base = { model: 'haiku', systemPrompt: 'be brief', sessionRef: null, mcpServers: [] };
 
   test('a new conversation uses --session-id with the given id', () => {
     const args = buildClaudeArgs(base, 'new-id');
@@ -294,6 +424,18 @@ describe('ClaudeDriver process', () => {
     const started = Date.now();
     await expect(collect(driverFor('linger-error'), turn())).rejects.toThrow(/no-such-model-xyz/);
     expect(Date.now() - started).toBeLessThan(3_500);
+  });
+
+  test('a turn with tools runs end to end and the CLI receives the server recipe', async () => {
+    const argsFile = join(dir, 'args.json');
+    const notes = { name: 'notes', command: '/usr/bin/node', args: ['/repo/notes.mjs'], env: {} };
+    const outputs = await collect(driverFor('tools', { FAKE_CLAUDE_ARGSFILE: argsFile }), turn({ mcpServers: [notes] }));
+
+    expect(outputs.filter((o) => o.type === 'tool.requested')).toHaveLength(4);
+    expect(outputs.filter((o) => o.type === 'tool.result')).toHaveLength(4);
+    expect(outputs.at(-1)!.type).toBe('turn.usage');
+    const { args } = JSON.parse(await readFile(argsFile, 'utf8')) as { args: string[] };
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!).mcpServers.notes.args).toEqual(['/repo/notes.mjs']);
   });
 
   test('an error reported by the CLI fails the turn with its message', async () => {

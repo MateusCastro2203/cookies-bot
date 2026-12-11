@@ -1,0 +1,70 @@
+{"type": "system", "subtype": "init", "session_id": "sess-fixture-0001", "tools": ["mcp__notes__list_notes", "mcp__notes__read_note"], "mcp_servers": [{"name": "notes", "status": "connected"}]}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tool-1", "name": "mcp__notes__list_notes", "input": {}}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": ""}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-1", "name": "mcp__notes__list_notes", "input": {}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-1", "content": [{"type": "text", "text": "segunda.md\nterca.md"}]}]}}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "tool-2", "name": "mcp__notes__read_note", "input": {}}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": ""}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "{\"name\": \"segunda.md"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-2", "name": "mcp__notes__read_note", "input": {"name": "segunda.md"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "tool_use", "id": "tool-3", "name": "mcp__notes__read_note", "input": {}}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": ""}}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-2", "content": [{"type": "text", "text": "Reuniao de planejamento. Decisao: lancar o piloto dia 20."}]}]}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "{\"name\": \"terca.md"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-3", "name": "mcp__notes__read_note", "input": {"name": "terca.md"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "tool-4", "name": "mcp__notes__read_note", "input": {}}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": ""}}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-3", "content": [{"type": "text", "text": "Revisao de codigo com a Ana. Pendencia: migrar o banco."}]}]}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "{\"name\": \"quar"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "ta.md"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": "\"}"}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "tool-4", "name": "mcp__notes__read_note", "input": {"name": "quarta.md"}}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "tool_use"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "user", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tool-4", "content": "note not found", "is_error": true}]}}
+{"type": "stream_event", "event": {"type": "message_start"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": "", "signature": ""}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": ""}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": ""}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "thinking", "thinking": "", "signature": ""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "Na"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " n"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ota `"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "segunda.md`, a"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " decisão foi lançar"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " o piloto no"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " dia 20.\n\nA"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " nota `quarta.md"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "` não existe:"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " "}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ela não aparece na list"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "agem, e a"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " leitura dire"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "ta retornou \"note not found"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "\". As"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " notas dis"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "poníveis são `segun"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "da.md` e `terca"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": ".md`. A `"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "terca.md` di"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "z: \"Revisão de"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " código com a Ana."}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " Pendência: migrar o"}}}
+{"type": "stream_event", "event": {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": " banco.\""}}}
+{"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": "Na nota `segunda.md`, a decisão foi lançar o piloto no dia 20.\n\nA nota `quarta.md` não existe: ela não aparece na listagem, e a leitura direta retornou \"note not found\". As notas disponíveis são `segunda.md` e `terca.md`. A `terca.md` diz: \"Revisão de código com a Ana. Pendência: migrar o banco.\""}]}}
+{"type": "stream_event", "event": {"type": "content_block_stop"}}
+{"type": "stream_event", "event": {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}}
+{"type": "stream_event", "event": {"type": "message_stop"}}
+{"type": "result", "subtype": "success", "is_error": false, "result": "Na nota `segunda.md`, a decisão foi lançar o piloto no dia 20.\n\nA nota `quarta.md` não existe: ela não aparece na listagem, e a leitura direta retornou \"note not found\". As notas disponíveis são `segunda.md` e `terca.md`. A `terca.md` diz: \"Revisão de código com a Ana. Pendência: migrar o banco.\"", "num_turns": 5, "session_id": "sess-fixture-0001", "usage": {"input_tokens": 6, "cache_creation_input_tokens": 5832, "cache_read_input_tokens": 10889, "output_tokens": 382}}
