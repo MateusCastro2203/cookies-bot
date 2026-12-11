@@ -45,8 +45,23 @@ const PROBE_TIMEOUT_MS = 5_000;
 const STDERR_TAIL_CHARS = 2_000;
 const MAX_SESSION_REF_CHARS = 200;
 const SESSION_NOT_FOUND = 'No conversation found with session ID';
-/** With either of these set the CLI would bill an API key instead of the subscription. */
-const API_CREDENTIAL_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+/** After an error line, how long to wait for the CLI to exit (and finish writing stderr) before failing anyway. */
+const ERROR_EXIT_WAIT_MS = 1_500;
+/** Only ids shaped like this are handed to --resume; anything else could be read as a flag. */
+const SESSION_REF_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,199}$/;
+/**
+ * Environment the CLI must not inherit:
+ * - ANTHROPIC_* (API key, auth token, base URL) and CLAUDE_CODE_USE_* (Bedrock,
+ *   Vertex, Foundry) would make it bill something other than the subscription;
+ * - COOKIES_* holds the core's own secrets, such as the API token.
+ */
+const BLOCKED_ENV_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_USE_', 'COOKIES_'];
+/**
+ * Turning the built-in tools off is not enough: the CLI itself attaches any
+ * file written as "@/path" in a prompt. Denying Read stops that too (measured
+ * on 2.1.341), so the bot really cannot see files.
+ */
+const SETTINGS = JSON.stringify({ permissions: { deny: ['Read'] } });
 
 export type ClaudeTurnState = {
   /** Text streamed so far. */
@@ -145,9 +160,10 @@ export function buildClaudeArgs(
     '--setting-sources', '',
     // With no --mcp-config this means "no MCP servers at all".
     '--strict-mcp-config',
+    '--settings', SETTINGS,
   ];
   if (input.systemPrompt !== '') args.push('--system-prompt', input.systemPrompt);
-  if (input.sessionRef !== null) args.push('--resume', input.sessionRef);
+  if (input.sessionRef !== null && SESSION_REF_RE.test(input.sessionRef)) args.push('--resume', input.sessionRef);
   else args.push('--session-id', newSessionId);
   return args;
 }
@@ -177,8 +193,11 @@ export class ClaudeDriver implements Driver {
     this.commandArgs = options.commandArgs ?? [];
     this.cwd = options.cwd;
     this.killGraceMs = options.killGraceMs ?? 2_000;
-    this.env = { ...(options.env ?? process.env) };
-    for (const name of API_CREDENTIAL_VARS) delete this.env[name];
+    this.env = Object.fromEntries(
+      Object.entries(options.env ?? process.env).filter(
+        ([name]) => !BLOCKED_ENV_PREFIXES.some((prefix) => name.startsWith(prefix)),
+      ),
+    );
   }
 
   async probe(): Promise<ProbeResult> {
@@ -274,6 +293,7 @@ export class ClaudeDriver implements Driver {
 
     const state: ClaudeTurnState = { text: '', sessionRef: null, finished: false };
     let failure: string | null = null;
+    let giveUp: ReturnType<typeof setTimeout> | null = null;
 
     try {
       for (;;) {
@@ -296,8 +316,16 @@ export class ClaudeDriver implements Driver {
           }
           const result = translateClaudeLine(state, parsed);
           // Keep reading after an error line: stderr, which says why, may still be arriving.
-          if (result.kind === 'error') failure ??= result.message;
-          else yield* result.outputs;
+          if (result.kind === 'error') {
+            failure ??= result.message;
+            // ...but not forever: a CLI that reports an error and never exits must not hang the turn.
+            giveUp ??= setTimeout(() => push({ kind: 'close', code: null, signal: null }), ERROR_EXIT_WAIT_MS);
+            continue;
+          }
+          yield* result.outputs;
+          // The result line is the end of the turn. Waiting for the process to
+          // exit as well would leave the message "streaming" if the CLI lingers.
+          if (state.finished) return;
           continue;
         }
 
@@ -310,6 +338,7 @@ export class ClaudeDriver implements Driver {
       }
     } finally {
       input.signal.removeEventListener('abort', onAbort);
+      if (giveUp !== null) clearTimeout(giveUp);
       // Reached on success, failure, cancel and when the consumer stops reading.
       // Whatever the reason, the child must not outlive the turn.
       if (!closed && child.pid !== undefined) {

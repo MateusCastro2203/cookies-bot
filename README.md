@@ -29,8 +29,10 @@ pnpm typecheck
 | Migalha, Farelo | `fake` | nothing |
 
 The Claude bot runs as `claude -p` with no tools, none of your settings, hooks
-or `CLAUDE.md`, and no MCP servers: it can only write text. It never uses an
-API key; the driver removes `ANTHROPIC_API_KEY` from the CLI's environment. The
+or `CLAUDE.md`, and no MCP servers: it can only write text. File reads are
+denied as well, because the CLI would otherwise attach any file written as
+`@/path` in a message. It never uses an API key or another provider: the
+driver strips `ANTHROPIC_*` and `CLAUDE_CODE_USE_*` from the CLI's environment. The
 conversation continues across turns and restarts because the engine's session
 id is stored as an event (`session.ref`).
 

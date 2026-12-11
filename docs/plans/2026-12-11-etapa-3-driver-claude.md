@@ -19,8 +19,9 @@ forma.
 ## Restrições globais
 
 - Código, identificadores e mensagens de erro do núcleo em inglês. Texto de tela em pt e en.
-- Só assinatura: o driver nunca usa chave de API. Remove `ANTHROPIC_API_KEY` e
-  `ANTHROPIC_AUTH_TOKEN` do ambiente do processo filho.
+- Só assinatura: o driver nunca usa chave de API. Remove do ambiente do processo filho tudo que
+  começa com `ANTHROPIC_`, `CLAUDE_CODE_USE_` (Bedrock, Vertex, Foundry) e `COOKIES_` (segredos
+  do núcleo).
 - Nada fora de `src/drivers/claude.ts` conhece o protocolo do CLI.
 - Erro de driver vira `turn.failed`; nunca derruba o núcleo.
 - Sem shell: `spawn` com lista de argumentos. O prompt vai por stdin, nunca por argumento.
@@ -35,6 +36,7 @@ Comando por turno:
 claude -p --output-format stream-json --include-partial-messages --verbose
        --model <model> --system-prompt <instructions>
        --tools "" --setting-sources "" --strict-mcp-config
+       --settings '{"permissions":{"deny":["Read"]}}'
        (--session-id <uuid novo> | --resume <sessionRef>)
 ```
 
@@ -42,6 +44,9 @@ claude -p --output-format stream-json --include-partial-messages --verbose
 - `--setting-sources ""`: ignora hooks, CLAUDE.md e plugins do usuário (senão o bot herda o
   modo "caveman" e afins).
 - `--strict-mcp-config` sem `--mcp-config`: zero servidor MCP.
+- `--settings` negando `Read`: achado na revisão. Só `--tools ""` não basta: o CLI anexa sozinho
+  qualquer arquivo escrito como `@/caminho` no prompt (medido: o bot leu o arquivo). Negar `Read`
+  bloqueia o anexo. Mandar o prompt como JSON, `--disallowedTools Read` e pasta vazia não bloqueiam.
 - Sem stdin o CLI espera 3 s e avisa; por isso o prompt vai por stdin e o stdin é fechado.
 
 Linhas que importam (uma por linha de stdout, JSON):

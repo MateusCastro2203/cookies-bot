@@ -130,6 +130,7 @@ describe('buildClaudeArgs', () => {
       '--tools', '',
       '--setting-sources', '',
       '--strict-mcp-config',
+      '--settings', '{"permissions":{"deny":["Read"]}}',
       '--system-prompt', 'be brief',
       '--session-id', 'new-id',
     ]);
@@ -141,6 +142,16 @@ describe('buildClaudeArgs', () => {
     expect(args).not.toContain('--session-id');
     expect(args).not.toContain('new-id');
   });
+
+  test.each([['--mcp-config=x'], ['-p'], [''], ['a b'], ['x'.repeat(201)], ['../etc']])(
+    'a stored session that does not look like an id (%j) is not resumed',
+    (sessionRef) => {
+      const args = buildClaudeArgs({ ...base, sessionRef }, 'new-id');
+      // '-p' and '' are legitimately among the arguments, so check the flag, not the value.
+      expect(args).not.toContain('--resume');
+      expect(args.slice(-2)).toEqual(['--session-id', 'new-id']);
+    },
+  );
 
   test('an empty system prompt leaves --system-prompt out', () => {
     expect(buildClaudeArgs({ ...base, systemPrompt: '' }, 'new-id')).not.toContain('--system-prompt');
@@ -253,6 +264,36 @@ describe('ClaudeDriver process', () => {
     const driver = driverFor('ok', { FAKE_CLAUDE_ARGSFILE: argsFile, ANTHROPIC_API_KEY: 'k', ANTHROPIC_AUTH_TOKEN: 't' });
     await collect(driver, turn());
     expect(JSON.parse(await readFile(argsFile, 'utf8'))).toMatchObject({ hasApiKey: false, hasAuthToken: false });
+  });
+
+  test('only the subscription can pay: provider switches and the core token never reach the CLI', async () => {
+    const argsFile = join(dir, 'args.json');
+    const driver = driverFor('ok', {
+      FAKE_CLAUDE_ARGSFILE: argsFile,
+      ANTHROPIC_BASE_URL: 'http://elsewhere',
+      CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_USE_VERTEX: '1',
+      CLAUDE_CODE_USE_FOUNDRY: '1',
+      COOKIES_TOKEN: 'core-secret',
+      COOKIES_HOME: '/somewhere',
+    });
+    await collect(driver, turn());
+    const { envNames } = JSON.parse(await readFile(argsFile, 'utf8')) as { envNames: string[] };
+    expect(envNames.filter((name) => /^(ANTHROPIC_|CLAUDE_CODE_USE_|COOKIES_)/.test(name))).toEqual([]);
+    expect(envNames).toContain('PATH');
+  });
+
+  test('the turn ends at the result line even if the CLI does not exit', async () => {
+    const started = Date.now();
+    const outputs = await collect(driverFor('linger'), turn());
+    expect(outputs.at(-1)).toMatchObject({ type: 'turn.usage' });
+    expect(Date.now() - started).toBeLessThan(2_500);
+  });
+
+  test('an error result fails the turn even if the CLI does not exit', async () => {
+    const started = Date.now();
+    await expect(collect(driverFor('linger-error'), turn())).rejects.toThrow(/no-such-model-xyz/);
+    expect(Date.now() - started).toBeLessThan(3_500);
   });
 
   test('an error reported by the CLI fails the turn with its message', async () => {

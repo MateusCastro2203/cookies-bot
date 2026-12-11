@@ -1,7 +1,7 @@
 // Talks to the real `claude` CLI, so it spends subscription quota.
 // Runs only when asked: COOKIES_LIVE=1 pnpm test tests/drivers/claude.live.test.ts
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -55,6 +55,15 @@ describe.skipIf(process.env.COOKIES_LIVE !== '1')('ClaudeDriver against the real
     const sessionRef = ref?.type === 'session.ref' ? ref.data.sessionRef : null;
     const second = await collect(turn('Which word did I ask you to remember? Reply with the word only.', sessionRef));
     expect(textOf(second).toLowerCase()).toContain('abacate');
+  }, 120_000);
+
+  test('naming a file in the prompt does not let the bot read it', async () => {
+    const secretFile = join(dir, 'secret.txt');
+    await writeFile(secretFile, 'the secret word is jabuticaba');
+    const outputs = await collect(
+      turn(`@${secretFile} What is the secret word in that file? If you cannot see any file content, reply exactly: NO FILE`, null),
+    );
+    expect(textOf(outputs).toLowerCase()).not.toContain('jabuticaba');
   }, 120_000);
 
   test('aborting leaves no claude child process behind', async () => {

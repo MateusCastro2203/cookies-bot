@@ -30,7 +30,7 @@ for await (const chunk of process.stdin) stdin += chunk;
 if (process.env.FAKE_CLAUDE_ARGSFILE) {
   writeFileSync(
     process.env.FAKE_CLAUDE_ARGSFILE,
-    JSON.stringify({ args, cwd: process.cwd(), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
+    JSON.stringify({ args, cwd: process.cwd(), envNames: Object.keys(process.env), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
   );
 }
 
@@ -63,6 +63,17 @@ switch (mode) {
   case 'bad-model':
     process.stdout.write(fixture('bad-model'));
     process.exitCode = 1;
+    break;
+
+  case 'linger':
+    // Prints a complete answer but does not exit: the turn must still end.
+    await printOk();
+    await sleep(5_000);
+    break;
+
+  case 'linger-error':
+    process.stdout.write(fixture('bad-model'));
+    await sleep(5_000);
     break;
 
   case 'crash':
