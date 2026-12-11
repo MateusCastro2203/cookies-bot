@@ -6,7 +6,7 @@ import type { BotConfig } from '../../src/harness/harness.ts';
 import { Thread } from '../../web/src/components/Thread.tsx';
 import { en } from '../../web/src/i18n/en.ts';
 
-const bot: BotConfig = { id: 'biscoito', name: 'Biscoito', instructions: '', model: 'claude/haiku' };
+const bot: BotConfig = { id: 'biscoito', name: 'Biscoito', instructions: '', model: 'claude/haiku', mcpServers: [] };
 
 function failedThread(error: string): ThreadState {
   return {

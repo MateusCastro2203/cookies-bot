@@ -3,6 +3,7 @@
 // COOKIES_LISTENING line and talks to it over HTTP and SSE like any client.
 
 import type { Server } from 'node:http';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { EventBus } from '../core/bus.ts';
@@ -10,24 +11,13 @@ import { resolveHome, ThreadStore } from '../core/store.ts';
 import { ClaudeDriver } from '../drivers/claude.ts';
 import type { Driver } from '../drivers/driver.ts';
 import { FakeDriver, loadFakeScript } from '../drivers/fake.ts';
-import { Harness, type BotConfig } from '../harness/harness.ts';
+import { Harness } from '../harness/harness.ts';
+import { loadMcpCatalog } from '../registry/mcp-catalog.ts';
+import { BotRegistry, type BotConfig } from '../registry/registry.ts';
 import { createApp } from './server.ts';
 
 const SHUTDOWN_GRACE_MS = 5_000;
-
-/** Fixed until stage 4 brings the registry and bots created from the window. */
-const BOTS: BotConfig[] = [
-  {
-    id: 'biscoito',
-    name: 'Biscoito',
-    instructions:
-      'You are Biscoito, a friendly assistant inside the Cookies-Bot app. Answer in the language the person writes in. Be brief.',
-    model: 'claude/haiku',
-  },
-  { id: 'migalha', name: 'Migalha', instructions: 'You are Migalha. Answer carefully.', model: 'fake/careful' },
-  // A scripted bot that costs nothing, kept for trying the window out.
-  { id: 'farelo', name: 'Farelo', instructions: 'You are Farelo. Answer quickly.', model: 'fake/fast' },
-];
+const REPO_ROOT = join(import.meta.dirname, '../..');
 
 function fail(message: string): never {
   console.error(`cookies-bot core: ${message}`);
@@ -52,7 +42,7 @@ const allowedOrigins = (process.env.COOKIES_ALLOWED_ORIGINS ?? '')
   .map((origin) => origin.trim())
   .filter(Boolean);
 const scriptPath =
-  process.env.COOKIES_FAKE_SCRIPT ?? join(import.meta.dirname, '../../config/fake-script.json');
+  process.env.COOKIES_FAKE_SCRIPT ?? join(REPO_ROOT, 'config/fake-script.json');
 
 const bus = new EventBus();
 const home = resolveHome();
@@ -65,7 +55,21 @@ const drivers: Record<string, Driver> = {
     cwd: join(home, 'engines', 'claude'),
   }),
 };
-const harness = new Harness({ bus, store, drivers, bots: BOTS });
+/** Engines the app has a driver for, and the models each one offers. */
+const ENGINE_MODELS: Record<string, string[]> = {
+  claude: ['haiku', 'sonnet', 'opus'],
+  fake: ['fast', 'careful'],
+};
+
+// MCP servers come from a file in the repository, never from the window or the API.
+const mcpCatalog = await loadMcpCatalog(join(REPO_ROOT, 'config/mcp-servers.json'), REPO_ROOT);
+const registry = await BotRegistry.open({
+  file: join(home, 'bots.json'),
+  defaults: JSON.parse(await readFile(join(REPO_ROOT, 'config/default-bots.json'), 'utf8')) as BotConfig[],
+  engines: () => ENGINE_MODELS,
+  mcpServers: Object.keys(mcpCatalog),
+});
+const harness = new Harness({ bus, store, drivers, bots: registry, mcpCatalog });
 await harness.recoverInterrupted();
 
 const app = createApp({ harness, bus, token, allowedOrigins });

@@ -7,8 +7,8 @@ import { ApiError, type Api, type ConnectionStatus } from '../../web/src/api.ts'
 import { threadIdFor, useThreads } from '../../web/src/useThreads.ts';
 
 const bots: BotConfig[] = [
-  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast' },
-  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful' },
+  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast', mcpServers: [] },
+  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful', mcpServers: [] },
 ];
 
 const ctx = { threadId: 'dm-a', turnId: 't1', botId: 'a' };

@@ -7,13 +7,13 @@ import { EventBus } from '../../src/core/bus.ts';
 import type { CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
 import { FakeDriver } from '../../src/drivers/fake.ts';
-import { Harness, type BotConfig } from '../../src/harness/harness.ts';
+import { fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
 
 const TOKEN = 'test-token';
 const ORIGIN = 'http://localhost:5173';
 const auth = { Authorization: `Bearer ${TOKEN}` };
 
-const bots: BotConfig[] = [
+const bots: Omit<BotConfig, 'mcpServers'>[] = [
   { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast' },
   { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful' },
 ];
@@ -34,7 +34,7 @@ function build(delayMs = 0) {
         replies: [{ match: '^long', chunks: Array.from({ length: 30 }, (_, i) => `w${i} `) }],
       }),
     },
-    bots,
+    bots: fixedBots(bots),
   });
   app = createApp({ harness, bus, token: TOKEN, allowedOrigins: [ORIGIN] });
 }
@@ -113,7 +113,7 @@ describe('bots and history', () => {
   test('GET /bots lists the bots', async () => {
     const res = await app.request('/bots', { headers: auth });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ bots });
+    expect(await res.json()).toEqual({ bots: bots.map((bot) => ({ ...bot, mcpServers: [] })) });
   });
 
   test('GET events of a thread with no history returns an empty list', async () => {

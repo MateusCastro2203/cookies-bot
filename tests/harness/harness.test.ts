@@ -7,9 +7,9 @@ import type { CanonicalEvent } from '../../src/core/events.ts';
 import { InvalidThreadIdError, ThreadStore } from '../../src/core/store.ts';
 import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
 import { FakeDriver, type FakeScript } from '../../src/drivers/fake.ts';
-import { Harness, TurnActiveError, UnknownBotError, type BotConfig } from '../../src/harness/harness.ts';
+import { fixedBots, Harness, TurnActiveError, UnknownBotError, type BotConfig } from '../../src/harness/harness.ts';
 
-const bots: BotConfig[] = [
+const bots: Omit<BotConfig, 'mcpServers'>[] = [
   { id: 'a', name: 'Bot A', instructions: 'be brief', model: 'fake/fast' },
   { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful' },
   { id: 'ghost', name: 'No engine', instructions: '', model: 'missing/any' },
@@ -37,7 +37,7 @@ function makeHarness(delayMs = 0, drivers?: Record<string, Driver>) {
     bus,
     store,
     drivers: drivers ?? { fake: new FakeDriver(scriptWith(delayMs)) },
-    bots,
+    bots: fixedBots(bots),
   });
 }
 
@@ -345,7 +345,7 @@ describe('Harness', () => {
   });
 
   test('listBots returns the configured bots', () => {
-    expect(makeHarness().listBots()).toEqual(bots);
+    expect(makeHarness().listBots()).toEqual(bots.map((bot) => ({ ...bot, mcpServers: [] })));
   });
 
   test('idle resolves immediately when nothing is running', async () => {

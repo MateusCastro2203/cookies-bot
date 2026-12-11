@@ -14,21 +14,15 @@ import {
 } from '../core/events.ts';
 import { foldThread } from '../core/fold.ts';
 import { InvalidThreadIdError, type ThreadStore } from '../core/store.ts';
-import type { Driver, DriverOutput } from '../drivers/driver.ts';
+import type { Driver, DriverOutput, McpServerSpec } from '../drivers/driver.ts';
+import { UnknownBotError, type BotConfig, type BotSource } from '../registry/registry.ts';
 
-export type BotConfig = {
-  id: string;
-  name: string;
-  instructions: string;
-  /** `engine/model`, e.g. `fake/fast`. */
-  model: string;
-};
+export { UnknownBotError, type BotConfig, type BotSource };
 
-export class UnknownBotError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UnknownBotError';
-  }
+/** A fixed list of bots, for tests and simple setups. `mcpServers` may be left out. */
+export function fixedBots(bots: (Omit<BotConfig, 'mcpServers'> & { mcpServers?: string[] })[]): BotSource {
+  const full = bots.map((bot) => ({ ...bot, mcpServers: bot.mcpServers ?? [] }));
+  return { list: () => full, get: (id) => full.find((bot) => bot.id === id) ?? null };
 }
 
 export class TurnActiveError extends Error {
@@ -40,6 +34,7 @@ export class TurnActiveError extends Error {
 
 type ActiveTurn = {
   threadId: string;
+  botId: string;
   controller: AbortController;
   /** Settles when the turn is over. Never rejects. */
   finished: Promise<void>;
@@ -49,7 +44,9 @@ type HarnessDeps = {
   bus: EventBus;
   store: ThreadStore;
   drivers: Record<string, Driver>;
-  bots: BotConfig[];
+  bots: BotSource;
+  /** MCP servers a bot may name. Optional: without it no bot gets any. */
+  mcpCatalog?: Record<string, McpServerSpec>;
 };
 
 function isAbort(error: unknown): boolean {
@@ -64,7 +61,8 @@ export class Harness {
   private readonly bus: EventBus;
   private readonly store: ThreadStore;
   private readonly drivers: Record<string, Driver>;
-  private readonly bots: BotConfig[];
+  private readonly bots: BotSource;
+  private readonly mcpCatalog: Record<string, McpServerSpec>;
   /** threadId -> turnId. A thread runs at most one turn at a time. */
   private readonly activeByThread = new Map<string, string>();
   private readonly turns = new Map<string, ActiveTurn>();
@@ -77,10 +75,17 @@ export class Harness {
     this.store = deps.store;
     this.drivers = deps.drivers;
     this.bots = deps.bots;
+    this.mcpCatalog = deps.mcpCatalog ?? {};
   }
 
   listBots(): BotConfig[] {
-    return this.bots;
+    return this.bots.list();
+  }
+
+  /** True while this bot has a turn running. Editing or deleting it then would pull the rug from under the turn. */
+  isBotBusy(botId: string): boolean {
+    for (const turn of this.turns.values()) if (turn.botId === botId) return true;
+    return false;
   }
 
   history(threadId: string): Promise<CanonicalEvent[]> {
@@ -97,7 +102,8 @@ export class Harness {
       throw new InvalidThreadIdError(threadId);
     }
 
-    const bot = this.bots.find((b) => b.id === botId);
+    // Read at the start of every turn, so an edit applies from the next message on.
+    const bot = this.bots.get(botId);
     if (!bot) throw new UnknownBotError(`unknown bot: ${botId}`);
 
     const separator = bot.model.indexOf('/');
@@ -129,8 +135,10 @@ export class Harness {
       prompt: text,
       model,
       systemPrompt: bot.instructions,
+      // A server that left the catalog is skipped: the bot still answers, without that tool.
+      mcpServers: bot.mcpServers.flatMap((name) => (Object.hasOwn(this.mcpCatalog, name) ? [this.mcpCatalog[name]!] : [])),
     });
-    this.turns.set(turnId, { threadId, controller, finished });
+    this.turns.set(turnId, { threadId, botId, controller, finished });
 
     return { turnId };
   }
@@ -218,13 +226,12 @@ export class Harness {
     driver: Driver,
     ctx: EventContext,
     controller: AbortController,
-    request: { engine: string; prompt: string; model: string; systemPrompt: string },
+    request: { engine: string; prompt: string; model: string; systemPrompt: string; mcpServers: McpServerSpec[] },
   ): Promise<void> {
     const { engine, ...turn } = request;
     try {
       const outputs = driver.runTurn({
         ...turn,
-        mcpServers: [],
         mcpEndpoint: null,
         sessionRef: await this.lastSessionRef(ctx, engine),
         signal: controller.signal,

@@ -59,7 +59,7 @@ describe('core process', () => {
     expect((await fetch(`${base}/bots`)).status).toBe(401);
 
     const bots = (await (await fetch(`${base}/bots`, { headers })).json()) as { bots: { id: string }[] };
-    expect(bots.bots.map((b) => b.id)).toEqual(['biscoito', 'migalha', 'farelo']);
+    expect(bots.bots.map((b) => b.id)).toEqual(['biscoito', 'arquivista', 'migalha', 'farelo']);
 
     const sent = await fetch(`${base}/threads/dm-farelo/messages`, {
       method: 'POST',
