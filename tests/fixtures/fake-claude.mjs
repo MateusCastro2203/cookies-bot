@@ -3,7 +3,7 @@
 // lines so the driver can be exercised without spending any quota.
 // Behaviour is picked with FAKE_CLAUDE_MODE.
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -34,6 +34,9 @@ if (process.env.FAKE_CLAUDE_ARGSFILE) {
   );
 }
 
+// One line per run, so a test can count how many times the CLI was started.
+if (process.env.FAKE_CLAUDE_COUNTFILE) appendFileSync(process.env.FAKE_CLAUDE_COUNTFILE, 'run\n');
+
 const sessionId = argAfter('--resume') ?? argAfter('--session-id') ?? 'sess-fixture-0001';
 
 async function printOk() {
@@ -58,6 +61,32 @@ switch (mode) {
     } else {
       await printOk();
     }
+    break;
+
+  case 'unknown-session-always':
+    process.stdout.write(fixture('unknown-session'));
+    process.stderr.write('No conversation found with session ID: whatever\n');
+    process.exitCode = 1;
+    break;
+
+  case 'text-then-unknown-session':
+    process.stdout.write(
+      line({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial' } } }),
+    );
+    process.stdout.write(fixture('unknown-session'));
+    process.stderr.write('No conversation found with session ID: whatever\n');
+    process.exitCode = 1;
+    break;
+
+  case 'stubborn':
+    // Ignores the polite request to stop: only SIGKILL ends it.
+    process.on('SIGTERM', () => {});
+    if (process.env.FAKE_CLAUDE_PIDFILE) writeFileSync(process.env.FAKE_CLAUDE_PIDFILE, String(process.pid));
+    process.stdout.write(line({ type: 'system', subtype: 'init', session_id: sessionId }));
+    process.stdout.write(
+      line({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'starting' } } }),
+    );
+    await sleep(60_000);
     break;
 
   case 'bad-model':

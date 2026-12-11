@@ -45,6 +45,11 @@ const PROBE_TIMEOUT_MS = 5_000;
 const STDERR_TAIL_CHARS = 2_000;
 const MAX_SESSION_REF_CHARS = 200;
 const SESSION_NOT_FOUND = 'No conversation found with session ID';
+/** After the answer is complete, how long the CLI gets to exit by itself (it may still be saving the session). */
+const EXIT_AFTER_RESULT_MS = 3_000;
+const POLL_MS = 25;
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** After an error line, how long to wait for the CLI to exit (and finish writing stderr) before failing anyway. */
 const ERROR_EXIT_WAIT_MS = 1_500;
 /** Only ids shaped like this are handed to --resume; anything else could be read as a flag. */
@@ -187,6 +192,10 @@ export class ClaudeDriver implements Driver {
   private readonly cwd: string;
   private readonly env: NodeJS.ProcessEnv;
   private readonly killGraceMs: number;
+  /** Process groups of the CLIs currently running. */
+  private readonly running = new Set<number>();
+  /** Shutdowns in progress; stop() waits for them. */
+  private readonly ending = new Set<Promise<void>>();
 
   constructor(options: ClaudeDriverOptions) {
     this.command = options.command ?? 'claude';
@@ -215,6 +224,50 @@ export class ClaudeDriver implements Driver {
       }
     }
     return { installed: true, loggedIn, models: [...MODELS] };
+  }
+
+  async stop(): Promise<void> {
+    for (const pid of this.running) this.endGroup(pid, 0);
+    await Promise.all(this.ending);
+  }
+
+  /**
+   * Ends a CLI and anything it started. The CLI runs as the leader of its own
+   * process group, so signalling the group also reaches the real process
+   * behind a wrapper script. SIGTERM first; SIGKILL if it is still there after
+   * the grace period.
+   */
+  private endGroup(pid: number, waitFirstMs: number): void {
+    if (!this.running.delete(pid)) return;
+    const alive = () => {
+      try {
+        process.kill(-pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    };
+    const signal = (name: NodeJS.Signals) => {
+      try {
+        process.kill(-pid, name);
+      } catch {
+        // Already gone.
+      }
+    };
+    const waitGone = async (ms: number) => {
+      const deadline = Date.now() + ms;
+      while (alive() && Date.now() < deadline) await sleep(POLL_MS);
+      return !alive();
+    };
+    const ended = (async () => {
+      if (await waitGone(waitFirstMs)) return;
+      signal('SIGTERM');
+      if (await waitGone(this.killGraceMs)) return;
+      signal('SIGKILL');
+      await waitGone(1_000);
+    })();
+    this.ending.add(ended);
+    void ended.finally(() => this.ending.delete(ended));
   }
 
   async *runTurn(input: TurnInput): AsyncGenerator<DriverOutput> {
@@ -249,7 +302,15 @@ export class ClaudeDriver implements Driver {
       ...this.commandArgs,
       ...buildClaudeArgs({ model: input.model, systemPrompt: input.systemPrompt, sessionRef }, randomUUID()),
     ];
-    const child = spawn(this.command, args, { cwd: this.cwd, env: this.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(this.command, args, {
+      cwd: this.cwd,
+      env: this.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      // Its own process group, so the whole group can be stopped at once.
+      detached: true,
+    });
+    const pid = child.pid;
+    if (pid !== undefined) this.running.add(pid);
 
     // Everything the child does lands in this queue; the loop below drains it.
     const queue: Item[] = [];
@@ -260,7 +321,10 @@ export class ClaudeDriver implements Driver {
       wake = null;
     };
 
-    let closed = false;
+    let exited = false;
+    child.on('exit', () => {
+      exited = true;
+    });
     let stderrTail = '';
     let pending = '';
     child.stdout.setEncoding('utf8');
@@ -276,7 +340,6 @@ export class ClaudeDriver implements Driver {
     });
     child.on('error', (error: NodeJS.ErrnoException) => push({ kind: 'spawn-error', error }));
     child.on('close', (code, signal) => {
-      closed = true;
       if (pending !== '') push({ kind: 'line', text: pending });
       push({ kind: 'close', code, signal });
     });
@@ -341,11 +404,10 @@ export class ClaudeDriver implements Driver {
       if (giveUp !== null) clearTimeout(giveUp);
       // Reached on success, failure, cancel and when the consumer stops reading.
       // Whatever the reason, the child must not outlive the turn.
-      if (!closed && child.pid !== undefined) {
-        child.kill('SIGTERM');
-        const force = setTimeout(() => child.kill('SIGKILL'), this.killGraceMs);
-        force.unref();
-        child.once('close', () => clearTimeout(force));
+      if (pid !== undefined) {
+        // A turn that ended well lets the CLI leave by itself first. Anything
+        // else (cancel, failure, consumer gone) stops it right away.
+        this.endGroup(pid, state.finished && !exited ? EXIT_AFTER_RESULT_MS : 0);
       }
     }
   }

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import type { EventBus } from '../core/bus.ts';
 import {
   makeEvent,
+  parseEvent,
   THREAD_ID_RE,
   type CanonicalEvent,
   type EventContext,
@@ -67,6 +68,9 @@ export class Harness {
   /** threadId -> turnId. A thread runs at most one turn at a time. */
   private readonly activeByThread = new Map<string, string>();
   private readonly turns = new Map<string, ActiveTurn>();
+  /** Last engine session per thread + bot + engine. Filled from disk once per thread, then kept current by emit. */
+  private readonly sessions = new Map<string, string>();
+  private readonly sessionsLoaded = new Set<string>();
 
   constructor(deps: HarnessDeps) {
     this.bus = deps.bus;
@@ -182,19 +186,31 @@ export class Harness {
    * engine: if the bot moved to another engine, it starts fresh.
    */
   private async lastSessionRef(ctx: EventContext, engine: string): Promise<string | null> {
-    const events = await this.store.read(ctx.threadId);
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      const event = events[i]!;
-      if (event.type === 'session.ref' && event.botId === ctx.botId && event.data.engine === engine) {
-        return event.data.sessionRef;
-      }
+    if (!this.sessionsLoaded.has(ctx.threadId)) {
+      // The file holds one line per text chunk, so it is read once per thread
+      // and not before every turn.
+      for (const event of await this.store.read(ctx.threadId)) this.rememberSession(event);
+      this.sessionsLoaded.add(ctx.threadId);
     }
-    return null;
+    return this.sessions.get(sessionKey(ctx.threadId, ctx.botId, engine)) ?? null;
+  }
+
+  private rememberSession(event: CanonicalEvent): void {
+    if (event.type !== 'session.ref') return;
+    this.sessions.set(sessionKey(event.threadId, event.botId, event.data.engine), event.data.sessionRef);
   }
 
   /** Persist first, publish second: what a subscriber saw live is exactly what a replay returns. */
   private async emit(event: CanonicalEvent): Promise<void> {
+    // The store validates when it reads. Validating here too means an event a
+    // replay would drop is never written or shown in the first place.
+    try {
+      parseEvent(event);
+    } catch {
+      throw new Error(`driver emitted an invalid ${event.type} event`);
+    }
     await this.store.append(event);
+    this.rememberSession(event);
     this.bus.publish(event);
   }
 
@@ -235,6 +251,10 @@ export class Harness {
       if (this.activeByThread.get(ctx.threadId) === ctx.turnId) this.activeByThread.delete(ctx.threadId);
     }
   }
+}
+
+function sessionKey(threadId: string, botId: string | null, engine: string): string {
+  return JSON.stringify([threadId, botId, engine]);
 }
 
 /** A driver output plus the context only the harness knows. */

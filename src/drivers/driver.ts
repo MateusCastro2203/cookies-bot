@@ -38,4 +38,9 @@ export interface Driver {
    * Aborting `signal` must make it throw an error named `AbortError`.
    */
   runTurn(input: TurnInput): AsyncIterable<DriverOutput>;
+  /**
+   * Ends every engine process this driver started and resolves once they are
+   * gone. The core calls it before exiting, so nothing is left running.
+   */
+  stop?(): Promise<void>;
 }

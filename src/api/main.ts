@@ -8,11 +8,12 @@ import { serve } from '@hono/node-server';
 import { EventBus } from '../core/bus.ts';
 import { resolveHome, ThreadStore } from '../core/store.ts';
 import { ClaudeDriver } from '../drivers/claude.ts';
+import type { Driver } from '../drivers/driver.ts';
 import { FakeDriver, loadFakeScript } from '../drivers/fake.ts';
 import { Harness, type BotConfig } from '../harness/harness.ts';
 import { createApp } from './server.ts';
 
-const SHUTDOWN_GRACE_MS = 3_000;
+const SHUTDOWN_GRACE_MS = 5_000;
 
 /** Fixed until stage 4 brings the registry and bots created from the window. */
 const BOTS: BotConfig[] = [
@@ -56,19 +57,15 @@ const scriptPath =
 const bus = new EventBus();
 const home = resolveHome();
 const store = new ThreadStore(home);
-const harness = new Harness({
-  bus,
-  store,
-  drivers: {
-    fake: new FakeDriver(await loadFakeScript(scriptPath)),
-    // Its own empty folder: the CLI must not pick up files from wherever the app was started.
-    claude: new ClaudeDriver({
-      command: process.env.COOKIES_CLAUDE_BIN || 'claude',
-      cwd: join(home, 'engines', 'claude'),
-    }),
-  },
-  bots: BOTS,
-});
+const drivers: Record<string, Driver> = {
+  fake: new FakeDriver(await loadFakeScript(scriptPath)),
+  // Its own empty folder: the CLI must not pick up files from wherever the app was started.
+  claude: new ClaudeDriver({
+    command: process.env.COOKIES_CLAUDE_BIN || 'claude',
+    cwd: join(home, 'engines', 'claude'),
+  }),
+};
+const harness = new Harness({ bus, store, drivers, bots: BOTS });
 await harness.recoverInterrupted();
 
 const app = createApp({ harness, bus, token, allowedOrigins });
@@ -92,6 +89,8 @@ async function shutdown(): Promise<void> {
   harness.cancelAll();
   // Wait for the cancelled turns to write their turn.failed before leaving.
   await harness.idle();
+  // Engine processes run in their own groups: they are stopped here, or they would outlive us.
+  await Promise.all(Object.values(drivers).map((driver) => driver.stop?.()));
   // Open SSE streams would keep the process alive forever.
   server.closeAllConnections();
   process.exit(0);

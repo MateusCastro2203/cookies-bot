@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { EventBus } from '../../src/core/bus.ts';
 import type { CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
@@ -121,6 +121,34 @@ describe('Harness engine sessions', () => {
     await say(new Harness({ bus: new EventBus(), store: new ThreadStore(root), drivers: { eng: after.driver }, bots }), 'a');
 
     expect(after.received).toEqual(['s1']);
+  });
+
+  test('the thread file is read once to find the session, not on every turn', async () => {
+    const eng = sessionDriver('eng', [['s1'], [], ['s3'], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+    const read = vi.spyOn(store, 'read');
+
+    for (let i = 0; i < 4; i += 1) await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, 's1', 's1', 's3']);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  test('a driver that emits an invalid session fails the turn, and nothing invalid is stored or published', async () => {
+    const eng = sessionDriver('eng', [['x'.repeat(201)], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a');
+
+    expect(seen.some((e) => e.type === 'session.ref')).toBe(false);
+    expect(seen.at(-1)).toMatchObject({ type: 'turn.failed', data: { code: 'driver_error' } });
+    expect((seen.at(-1) as { data: { message: string } }).data.message).toContain('invalid session.ref');
+    // What was seen live is exactly what a replay returns.
+    expect(await store.read('room')).toEqual(seen);
+
+    await say(harness, 'a');
+    expect(eng.received).toEqual([null, null]);
+    expect(seen.at(-1)!.type).toBe('turn.completed');
   });
 
   test('when a turn reports two sessions, the last one wins', async () => {

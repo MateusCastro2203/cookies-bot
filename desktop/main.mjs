@@ -16,7 +16,8 @@ const DEV_URL = 'http://127.0.0.1:5173';
 const IS_DEV = process.env.COOKIES_DEV === '1';
 
 const CORE_START_TIMEOUT_MS = 10_000;
-const CORE_STOP_GRACE_MS = 3_000;
+// Longer than the core's own shutdown limit (5 s), which includes stopping engine processes.
+const CORE_STOP_GRACE_MS = 6_000;
 
 const TEXT = {
   pt: {

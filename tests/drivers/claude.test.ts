@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
@@ -316,6 +316,80 @@ describe('ClaudeDriver process', () => {
     expect(outputs.map((o) => o.type)).toEqual(['session.ref', 'text.delta', 'text.delta', 'text.done', 'turn.usage']);
     const ref = outputs[0];
     expect(ref?.type === 'session.ref' && ref.data.sessionRef !== 'gone-session').toBe(true);
+  });
+
+  const runsIn = async (countFile: string) => (await readFile(countFile, 'utf8')).trim().split('\n').length;
+
+  test('when the new session fails too, the turn fails: there is no third try', async () => {
+    const countFile = join(dir, 'count');
+    const driver = driverFor('unknown-session-always', { FAKE_CLAUDE_COUNTFILE: countFile });
+    await expect(collect(driver, turn({ sessionRef: 'gone-session' }))).rejects.toThrow();
+    expect(await runsIn(countFile)).toBe(2);
+  });
+
+  test('a lost session is not retried when the turn had no session to begin with', async () => {
+    const countFile = join(dir, 'count');
+    const driver = driverFor('unknown-session-always', { FAKE_CLAUDE_COUNTFILE: countFile });
+    await expect(collect(driver, turn({ sessionRef: null }))).rejects.toThrow();
+    expect(await runsIn(countFile)).toBe(1);
+  });
+
+  test('a lost session is not retried once text was already shown', async () => {
+    const countFile = join(dir, 'count');
+    const driver = driverFor('text-then-unknown-session', { FAKE_CLAUDE_COUNTFILE: countFile });
+    const outputs: DriverOutput[] = [];
+    const run = (async () => {
+      for await (const output of driver.runTurn(turn({ sessionRef: 'gone-session' }))) outputs.push(output);
+    })();
+    await expect(run).rejects.toThrow();
+    expect(outputs).toEqual([{ type: 'text.delta', data: { text: 'partial' } }]);
+    expect(await runsIn(countFile)).toBe(1);
+  });
+
+  async function abortAfterFirstText(driver: ClaudeDriver) {
+    const run = (async () => {
+      for await (const output of driver.runTurn(turn())) {
+        if (output.type === 'text.delta') controller.abort();
+      }
+    })();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+  }
+
+  test('a CLI that ignores the request to stop is killed after the grace period', async () => {
+    const pidFile = join(dir, 'pid');
+    await abortAfterFirstText(driverFor('stubborn', { FAKE_CLAUDE_PIDFILE: pidFile }));
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    expect(await waitFor(() => !isAlive(pid))).toBe(true);
+  });
+
+  test('stopping reaches the real process behind a wrapper script', async () => {
+    const pidFile = join(dir, 'pid');
+    const wrapper = join(dir, 'wrapper.sh');
+    await writeFile(wrapper, `#!/bin/sh\n"${process.execPath}" "${fakeCli}" "$@"\n`);
+    await chmod(wrapper, 0o755);
+    await abortAfterFirstText(driverFor('slow', { FAKE_CLAUDE_PIDFILE: pidFile }, wrapper));
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    expect(await waitFor(() => !isAlive(pid))).toBe(true);
+  });
+
+  test('stop() ends every running CLI, even a stubborn one, and only then resolves', async () => {
+    const pidFile = join(dir, 'pid');
+    const driver = driverFor('stubborn', { FAKE_CLAUDE_PIDFILE: pidFile });
+    let sawText = false;
+    const run = (async () => {
+      for await (const output of driver.runTurn(turn())) if (output.type === 'text.delta') sawText = true;
+    })().catch(() => {});
+    expect(await waitFor(() => sawText)).toBe(true);
+    const pid = Number(await readFile(pidFile, 'utf8'));
+
+    await driver.stop();
+
+    expect(isAlive(pid)).toBe(false);
+    await run;
+  });
+
+  test('stop() with nothing running resolves at once', async () => {
+    await driverFor('ok').stop();
   });
 
   test('aborting mid-turn throws AbortError and kills the child', async () => {

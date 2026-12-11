@@ -167,6 +167,42 @@ describe('core process', () => {
     expect((await fetch(`${base}/health`)).status).toBe(200);
   }, 20_000);
 
+  test('quitting mid-turn leaves no claude process behind, even one that ignores SIGTERM', async () => {
+    const pidFile = join(home, 'claude.pid');
+    const core = start({
+      COOKIES_TOKEN: 'secret',
+      COOKIES_PORT: '0',
+      COOKIES_CLAUDE_BIN: fakeClaude,
+      FAKE_CLAUDE_MODE: 'stubborn',
+      FAKE_CLAUDE_PIDFILE: pidFile,
+    });
+    const base = `http://127.0.0.1:${await core.port}`;
+    const headers = { Authorization: 'Bearer secret', 'content-type': 'application/json' };
+    await fetch(`${base}/threads/dm-biscoito/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ botId: 'biscoito', text: 'oi' }),
+    });
+    let pid = 0;
+    for (let attempt = 0; attempt < 100 && pid === 0; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      pid = Number(await readFile(pidFile, 'utf8').catch(() => '0'));
+    }
+    expect(pid).toBeGreaterThan(0);
+
+    core.proc.kill('SIGTERM');
+    expect(await core.exited).toBe(0);
+
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    if (alive) process.kill(pid, 'SIGKILL');
+    expect(alive).toBe(false);
+  }, 20_000);
+
   test('a port that is not a number is rejected with code 1', async () => {
     const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: 'abc' });
     expect(await core.exited).toBe(1);
