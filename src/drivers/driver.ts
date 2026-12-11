@@ -8,14 +8,6 @@ export type ProbeResult = {
   models: string[];
 };
 
-/** How to start one MCP server. The engine starts it and talks to it; the core only passes this along. */
-export type McpServerSpec = {
-  name: string;
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-};
-
 /** Where the core's MCP gateway listens, and the token that identifies this turn to it. */
 export type McpEndpoint = { url: string; token: string };
 
@@ -23,9 +15,10 @@ export type TurnInput = {
   prompt: string;
   model: string;
   systemPrompt: string;
-  /** MCP servers this bot may use, passed through to the engine (stage 4). */
-  mcpServers: McpServerSpec[];
-  /** Address of the core's MCP gateway (stage 6). */
+  /**
+   * The core's MCP gateway: the one MCP server an engine is given. Every tool
+   * the bot may use is behind it. Null means the turn has no tools.
+   */
   mcpEndpoint: McpEndpoint | null;
   /** The engine's native session, used to continue a conversation (stage 3). */
   sessionRef: string | null;
@@ -41,9 +34,8 @@ export type DriverOutput =
   | { type: 'text.done'; data: { text: string } }
   | { type: 'turn.usage'; data: { inputTokens: number; outputTokens: number } }
   /** The engine's own id for this conversation. The harness hands it back as `sessionRef` next turn. */
-  | { type: 'session.ref'; data: { sessionRef: string } }
-  | { type: 'tool.requested'; data: { toolId: string; name: string; input: string } }
-  | { type: 'tool.result'; data: { toolId: string; ok: boolean; preview: string } };
+  | { type: 'session.ref'; data: { sessionRef: string } };
+// Tool calls are not here: they pass through the gateway, which records them.
 
 export interface Driver {
   readonly id: string;

@@ -406,7 +406,6 @@ export class Harness {
       const url = this.gatewayUrl();
       const outputs = driver.runTurn({
         ...turn,
-        mcpServers: [],
         mcpEndpoint: url === null ? null : { url, token },
         // A child sees only its task: it never continues an earlier session.
         sessionRef: scope.child ? null : await this.lastSessionRef(ctx, engine, instructionsHash),
@@ -469,10 +468,6 @@ function stamp(output: DriverOutput, ctx: EventContext, engine: string, instruct
       return makeEvent('text.done', ctx, output.data);
     case 'turn.usage':
       return makeEvent('turn.usage', ctx, output.data);
-    case 'tool.requested':
-      return makeEvent('tool.requested', ctx, output.data);
-    case 'tool.result':
-      return makeEvent('tool.result', ctx, output.data);
     case 'session.ref':
       return makeEvent('session.ref', ctx, { engine, sessionRef: output.data.sessionRef, instructionsHash });
   }

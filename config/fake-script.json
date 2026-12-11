@@ -9,6 +9,22 @@
       "error": "falha roteirizada"
     },
     {
+      "match": "^(?i:notas)",
+      "chunks": [
+        "Pedi",
+        " a",
+        " lista",
+        " ao",
+        " gateway:"
+      ],
+      "calls": [
+        {
+          "tool": "notes__list_notes",
+          "arguments": {}
+        }
+      ]
+    },
+    {
       "match": "^(?i:oi|olá|ola)\\b",
       "chunks": [
         "Oi!",

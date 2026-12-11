@@ -7,7 +7,13 @@
 import { readFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { z } from 'zod';
-import type { McpServerSpec } from '../drivers/driver.ts';
+/** How to start one MCP server. Only the core's connector pool ever runs this. */
+export type McpServerSpec = {
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+};
 
 export type McpServerEntry = McpServerSpec & { description: { pt: string; en: string } };
 

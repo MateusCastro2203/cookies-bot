@@ -3,7 +3,7 @@
 // lines so the driver can be exercised without spending any quota.
 // Behaviour is picked with FAKE_CLAUDE_MODE.
 
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -24,13 +24,39 @@ if (args[0] === 'auth') {
   process.exit(0);
 }
 
+/** What --mcp-config points to, when it is a file: tests check its content and permissions. */
+function readMcpConfig() {
+  const path = argAfter('--mcp-config');
+  if (path === null) return null;
+  try {
+    return { path, mode: statSync(path).mode, content: JSON.parse(readFileSync(path, 'utf8')) };
+  } catch {
+    return { path, mode: 0, content: null };
+  }
+}
+
+/** One JSON-RPC request to the gateway named in the config file, like the real CLI makes. */
+async function gatewayRequest(method, params) {
+  const { url, headers } = readMcpConfig().content.mcpServers.cookies;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = await res.text();
+  if (!res.ok) return { httpStatus: res.status };
+  if (!(res.headers.get('content-type') ?? '').includes('text/event-stream')) return JSON.parse(body);
+  const data = body.split('\n').filter((l) => l.startsWith('data: ')).at(-1);
+  return JSON.parse(data.slice('data: '.length));
+}
+
 let stdin = '';
 for await (const chunk of process.stdin) stdin += chunk;
 
 if (process.env.FAKE_CLAUDE_ARGSFILE) {
   writeFileSync(
     process.env.FAKE_CLAUDE_ARGSFILE,
-    JSON.stringify({ args, cwd: process.cwd(), envNames: Object.keys(process.env), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
+    JSON.stringify({ args, mcpConfig: readMcpConfig(), cwd: process.cwd(), envNames: Object.keys(process.env), hasApiKey: 'ANTHROPIC_API_KEY' in process.env, hasAuthToken: 'ANTHROPIC_AUTH_TOKEN' in process.env }),
   );
 }
 
@@ -108,6 +134,27 @@ switch (mode) {
   case 'tools':
     process.stdout.write(fixture('tools').replaceAll('sess-fixture-0001', sessionId));
     break;
+
+  case 'gateway': {
+    // Behaves like a model that uses the gateway: lists the tools, calls the
+    // ones named in FAKE_CLAUDE_CALLS (or in the prompt, as JSON after "call "),
+    // and answers with everything it got back.
+    if (process.env.FAKE_CLAUDE_PIDFILE) writeFileSync(process.env.FAKE_CLAUDE_PIDFILE, String(process.pid));
+    process.stdout.write(line({ type: 'system', subtype: 'init', session_id: sessionId }));
+    const listed = await gatewayRequest('tools/list', {});
+    const names = (listed.result?.tools ?? []).map((tool) => tool.name);
+    const calls = stdin.startsWith('call ') ? JSON.parse(stdin.slice(5)) : JSON.parse(process.env.FAKE_CLAUDE_CALLS ?? '[]');
+    const results = [];
+    for (const call of calls) {
+      const answer = await gatewayRequest('tools/call', { name: call.name, arguments: call.arguments ?? {} });
+      const content = answer.result?.content?.[0]?.text ?? JSON.stringify(answer);
+      results.push(`${call.name}${answer.result?.isError ? ' (error)' : ''}: ${content}`);
+    }
+    const text = [`tools: ${names.join(',')}`, ...results].join('\n');
+    process.stdout.write(line({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } } }));
+    process.stdout.write(line({ type: 'result', subtype: 'success', is_error: false, result: text, session_id: sessionId, usage: { input_tokens: 1, output_tokens: 1 } }));
+    break;
+  }
 
   case 'crash':
     process.stderr.write('boom\n');
