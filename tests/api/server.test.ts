@@ -8,6 +8,7 @@ import type { CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
 import { FakeDriver } from '../../src/drivers/fake.ts';
 import type { Driver } from '../../src/drivers/driver.ts';
+import { TurnTokens } from '../../src/gateway/tokens.ts';
 import { Harness, type BotConfig } from '../../src/harness/harness.ts';
 import { BotRegistry } from '../../src/registry/registry.ts';
 
@@ -32,6 +33,7 @@ let bus: EventBus;
 let harness: Harness;
 let registry: BotRegistry;
 let probes: number;
+let tokens: TurnTokens;
 let app: ReturnType<typeof createApp>;
 
 async function build(delayMs = 0, limit?: BotConfig[]) {
@@ -63,8 +65,18 @@ async function build(delayMs = 0, limit?: BotConfig[]) {
     engines: () => ({ fake: ['fast', 'careful'] }),
     mcpServers: ['notes'],
   });
-  harness = new Harness({ bus, store: new ThreadStore(root), drivers, bots: registry });
-  app = createApp({ harness, bus, registry, drivers, mcpCatalog: { notes: notesEntry }, token: TOKEN, allowedOrigins: [ORIGIN] });
+  tokens = new TurnTokens();
+  harness = new Harness({ bus, store: new ThreadStore(root), drivers, bots: registry, tokens });
+  app = createApp({
+    harness,
+    bus,
+    registry,
+    drivers,
+    mcpCatalog: { notes: notesEntry },
+    token: TOKEN,
+    allowedOrigins: [ORIGIN],
+    gateway: { tokens, gateway: { listTools: async () => [], callTool: async () => ({ text: 'ran', isError: false }) } },
+  });
 }
 
 function send(method: 'PUT' | 'DELETE', path: string, body?: unknown, headers: Record<string, string> = auth) {
@@ -115,6 +127,39 @@ beforeEach(async () => {
 afterEach(async () => {
   await harness.idle();
   await rm(root, { recursive: true, force: true });
+});
+
+describe('two tokens, two worlds', () => {
+  const grant = { threadId: 'dm-a', turnId: 't1', botId: 'a', rootTurnId: 't1', depth: 0, signal: new AbortController().signal };
+  const list = (headers: Record<string, string>) =>
+    app.request('/mcp', { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) });
+
+  test('the window token does not open the gateway', async () => {
+    expect((await list(auth)).status).toBe(401);
+  });
+
+  test('a turn token opens the gateway and nothing else', async () => {
+    const turn = { Authorization: `Bearer ${tokens.issue(grant)}` };
+    expect((await list(turn)).status).toBe(200);
+    for (const path of ['/bots', '/engines', '/threads/dm-a/events', '/events']) {
+      expect((await app.request(path, { headers: turn })).status).toBe(401);
+    }
+    expect((await post('/bots', { name: 'X', instructions: '', model: 'fake/fast', mcpServers: [] }, turn)).status).toBe(401);
+    expect((await send('DELETE', '/bots/a', undefined, turn)).status).toBe(401);
+  });
+
+  test('the gateway never answers a page: no CORS headers, preflight refused, Origin refused', async () => {
+    const preflight = await app.request('/mcp', {
+      method: 'OPTIONS',
+      headers: { Origin: ORIGIN, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'authorization' },
+    });
+    expect(preflight.status).toBe(405);
+    expect(preflight.headers.get('access-control-allow-origin')).toBeNull();
+
+    const fromPage = await list({ Authorization: `Bearer ${tokens.issue(grant)}`, Origin: ORIGIN });
+    expect(fromPage.status).toBe(403);
+    expect(fromPage.headers.get('access-control-allow-origin')).toBeNull();
+  });
 });
 
 describe('auth', () => {

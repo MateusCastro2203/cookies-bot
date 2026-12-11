@@ -14,6 +14,9 @@ import type { EventBus } from '../core/bus.ts';
 import type { CanonicalEvent } from '../core/events.ts';
 import { InvalidThreadIdError } from '../core/store.ts';
 import type { Driver, ProbeResult } from '../drivers/driver.ts';
+import type { Gateway } from '../gateway/gateway.ts';
+import { mountGateway } from '../gateway/http.ts';
+import type { TurnTokens } from '../gateway/tokens.ts';
 import { EngineUnavailableError, TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
 import type { McpServerEntry } from '../registry/mcp-catalog.ts';
 import { BotLimitError, InvalidBotError, type BotInput, type BotRegistry } from '../registry/registry.ts';
@@ -55,6 +58,8 @@ export type AppDeps = {
   /** Per-launch secret. Without it any page open in the browser could drive the core. */
   token: string;
   allowedOrigins: string[];
+  /** The MCP endpoint for engines. Optional so the API can be tested without it. */
+  gateway?: { gateway: Pick<Gateway, 'listTools' | 'callTool'>; tokens: TurnTokens };
 };
 
 function tokenMatches(header: string | undefined, token: string): boolean {
@@ -82,6 +87,10 @@ export function createApp(deps: AppDeps): Hono {
     return probed.result;
   }
   const app = new Hono();
+
+  // The gateway route comes before everything else: it has its own auth (a turn
+  // token, not the window's) and must not get the CORS headers a page needs.
+  if (deps.gateway) mountGateway(app, deps.gateway);
 
   // CORS runs first so a preflight (which carries no token) is answered here.
   app.use(
