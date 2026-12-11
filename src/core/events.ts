@@ -52,7 +52,11 @@ const eventSchema = z.discriminatedUnion('type', [
   z.strictObject({
     ...base,
     type: z.literal('session.ref'),
-    data: z.strictObject({ engine: z.string().min(1), sessionRef: z.string().min(1).max(200) }),
+    data: z.strictObject({
+      engine: z.string().min(1),
+      sessionRef: z.string().min(1).max(200),
+      instructionsHash: z.string().min(1).max(64).optional(),
+    }),
   }),
   z.strictObject({
     ...base,
@@ -95,7 +99,12 @@ export type EventData = {
   'turn.completed': Record<string, never>;
   'turn.failed': { code: 'cancelled' | 'driver_error'; message: string };
   /** The engine's own conversation id, kept so a later turn can continue it. */
-  'session.ref': { engine: string; sessionRef: string };
+  /**
+   * `instructionsHash` identifies the instructions the session was created with.
+   * An engine session keeps its original instructions, so it is only resumed
+   * while the bot's instructions are still those.
+   */
+  'session.ref': { engine: string; sessionRef: string; instructionsHash?: string };
   /** `input` is the tool's arguments as JSON text, possibly cut short. */
   'tool.requested': { toolId: string; name: string; input: string };
   /** `preview` is the beginning of what the tool returned. */

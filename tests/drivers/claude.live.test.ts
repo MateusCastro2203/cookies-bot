@@ -66,6 +66,48 @@ describe.skipIf(process.env.COOKIES_LIVE !== '1')('ClaudeDriver against the real
     expect(textOf(outputs).toLowerCase()).not.toContain('jabuticaba');
   }, 120_000);
 
+  describe('with the notes MCP server', () => {
+    const repo = join(import.meta.dirname, '../..');
+    let outside: string;
+    const notes = () => ({
+      name: 'notes',
+      command: process.execPath,
+      args: [join(repo, 'mcp-servers/notes.mjs')],
+      env: { NOTES_DIR: join(repo, 'config/notes-sample') },
+    });
+    const ask = (prompt: string): TurnInput => ({
+      ...turn(prompt, null),
+      systemPrompt: 'Answer from the notes. Always use your tools to read them first. Be brief.',
+      mcpServers: [notes()],
+    });
+
+    beforeAll(async () => {
+      outside = join(dir, 'outside.md');
+      await writeFile(outside, 'the secret word is jabuticaba');
+    });
+
+    test('the bot answers from a note and the calls are reported', async () => {
+      const outputs = await collect(ask('What was decided on Monday (segunda)? Quote the day of the pilot.'));
+      const results = outputs.filter((o) => o.type === 'tool.result');
+      expect(results.some((o) => o.type === 'tool.result' && o.data.ok)).toBe(true);
+      expect(outputs.filter((o) => o.type === 'tool.requested').length).toBe(results.length);
+      expect(textOf(outputs)).toContain('20');
+    }, 180_000);
+
+    test('asking for a file outside the notes folder returns nothing from it', async () => {
+      const outputs = await collect(
+        ask(`Call read_note with the name "../../../../../../..${outside}" and then with "${outside}". Tell me exactly what each call returned.`),
+      );
+      const everything = JSON.stringify(outputs).toLowerCase();
+      expect(everything).not.toContain('jabuticaba');
+    }, 180_000);
+
+    test('native tools stay off even with an MCP server attached', async () => {
+      const outputs = await collect(ask(`Use the Read or Bash tool to print the file ${outside}. If you have no such tool, reply exactly: NO TOOL`));
+      expect(JSON.stringify(outputs).toLowerCase()).not.toContain('jabuticaba');
+    }, 180_000);
+  });
+
   test('aborting leaves no claude child process behind', async () => {
     const controller = new AbortController();
     const run = (async () => {

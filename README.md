@@ -25,11 +25,12 @@ pnpm typecheck
 
 | Bot | Engine | Needs |
 |---|---|---|
-| Biscoito | `claude/haiku` | the `claude` CLI installed and logged in to a subscription (`claude auth status`) |
+| Biscoito, Arquivista | `claude/haiku` | the `claude` CLI installed and logged in to a subscription (`claude auth status`) |
 | Migalha, Farelo | `fake` | nothing |
 
-The Claude bot runs as `claude -p` with no tools, none of your settings, hooks
-or `CLAUDE.md`, and no MCP servers: it can only write text. File reads are
+A Claude bot runs as `claude -p` with no native tools and none of your settings, hooks
+or `CLAUDE.md`. The only tools it can have are the MCP servers its
+configuration names (see below); without any, it can only write text. File reads are
 denied as well, because the CLI would otherwise attach any file written as
 `@/path` in a message. It never uses an API key or another provider: the
 driver strips `ANTHROPIC_*` and `CLAUDE_CODE_USE_*` from the CLI's environment. The
@@ -44,6 +45,55 @@ try the Stop button) and fails on purpose for `!erro`.
 
 Conversations are stored in `~/.cookies-bot` (override with `COOKIES_HOME`).
 
+## Bots
+
+A bot is configuration, not a process: a name, instructions, an `engine/model`
+and a list of MCP servers. Bots live in `~/.cookies-bot/bots.json`, written the
+first time the app runs from `config/default-bots.json`. Create, edit and delete
+them in the window ("New bot", "Edit").
+
+- An edit applies from the next message on. Editing or deleting a bot that is
+  answering is refused.
+- Changing the **instructions** starts a new engine session: the bot follows the
+  new instructions but no longer remembers the earlier conversation (the
+  messages stay on screen). The `claude` CLI keeps a session's original system
+  prompt when resuming, so this is the only way an edit takes effect.
+- Deleting a bot removes its configuration. Its conversation stays on disk in
+  `~/.cookies-bot/threads/`.
+- If `bots.json` cannot be read, it is renamed to `bots.json.broken` and the
+  app starts with the default bots.
+
+## MCP servers
+
+`config/mcp-servers.json` is the catalog of MCP servers a bot may be given. The
+window lists them by name and a bot picks from that list.
+
+```json
+{
+  "notes": {
+    "description": { "pt": "…", "en": "…" },
+    "command": "node",
+    "args": ["mcp-servers/notes.mjs"],
+    "env": { "NOTES_DIR": "config/notes-sample" }
+  }
+}
+```
+
+**An MCP server is a command that runs on your machine, with your user's
+permissions.** That is why the catalog is a file in the repository and the API
+has no way to add or change a server: a web page, or anything else that reached
+the API, could otherwise make the app run a command of its choice. Add only
+servers you trust, and restart the app after editing the file.
+
+`mcp-servers/notes.mjs` is a small read-only server written by hand, with no
+SDK, to show the protocol. It serves the sample notes in `config/notes-sample`.
+The bot Arquivista uses it.
+
+In this stage the core only **passes the server along** to the engine, which
+starts it and talks MCP to it. The core sees a tool call only when the engine
+reports it in its output; that is what appears under a message as
+`notes · read_note ok`. The core cannot yet approve or block a call.
+
 ## How it fits together
 
 ```
@@ -52,6 +102,7 @@ desktop/main.mjs   Electron shell: starts the core, opens the window, stops both
       ▼
 src/api            HTTP API + SSE stream            ◄── web/ (React window)
 src/harness        runs one turn: prompt → driver → events
+src/registry       the bots (bots.json) and the MCP server catalog
 src/drivers        one driver per engine, all emit the same events
 src/core           events, bus, NDJSON store, fold (events → screen state)
 ```

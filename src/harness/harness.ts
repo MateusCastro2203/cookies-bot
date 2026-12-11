@@ -3,7 +3,7 @@
 // a driver emits, stamps it with thread/turn/bot, persists it, and only then
 // publishes it. Nothing else in the system starts or stops an engine.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { EventBus } from '../core/bus.ts';
 import {
   makeEvent,
@@ -67,7 +67,7 @@ export class Harness {
   private readonly activeByThread = new Map<string, string>();
   private readonly turns = new Map<string, ActiveTurn>();
   /** Last engine session per thread + bot + engine. Filled from disk once per thread, then kept current by emit. */
-  private readonly sessions = new Map<string, string>();
+  private readonly sessions = new Map<string, { sessionRef: string; instructionsHash: string | null }>();
   private readonly sessionsLoaded = new Set<string>();
 
   constructor(deps: HarnessDeps) {
@@ -192,20 +192,29 @@ export class Harness {
    * thread, so the engine continues where it left off. It lives in the event
    * history, which is why it survives a restart. A session belongs to one
    * engine: if the bot moved to another engine, it starts fresh.
+   *
+   * It also belongs to one set of instructions. Measured on the claude CLI: a
+   * resumed session keeps the system prompt it was created with and ignores a
+   * new one. So after the instructions are edited, the bot starts a new
+   * session; otherwise the edit would silently do nothing.
    */
-  private async lastSessionRef(ctx: EventContext, engine: string): Promise<string | null> {
+  private async lastSessionRef(ctx: EventContext, engine: string, instructionsHash: string): Promise<string | null> {
     if (!this.sessionsLoaded.has(ctx.threadId)) {
       // The file holds one line per text chunk, so it is read once per thread
       // and not before every turn.
       for (const event of await this.store.read(ctx.threadId)) this.rememberSession(event);
       this.sessionsLoaded.add(ctx.threadId);
     }
-    return this.sessions.get(sessionKey(ctx.threadId, ctx.botId, engine)) ?? null;
+    const session = this.sessions.get(sessionKey(ctx.threadId, ctx.botId, engine));
+    return session && session.instructionsHash === instructionsHash ? session.sessionRef : null;
   }
 
   private rememberSession(event: CanonicalEvent): void {
     if (event.type !== 'session.ref') return;
-    this.sessions.set(sessionKey(event.threadId, event.botId, event.data.engine), event.data.sessionRef);
+    this.sessions.set(sessionKey(event.threadId, event.botId, event.data.engine), {
+      sessionRef: event.data.sessionRef,
+      instructionsHash: event.data.instructionsHash ?? null,
+    });
   }
 
   /** Persist first, publish second: what a subscriber saw live is exactly what a replay returns. */
@@ -229,15 +238,16 @@ export class Harness {
     request: { engine: string; prompt: string; model: string; systemPrompt: string; mcpServers: McpServerSpec[] },
   ): Promise<void> {
     const { engine, ...turn } = request;
+    const instructionsHash = hashInstructions(turn.systemPrompt);
     try {
       const outputs = driver.runTurn({
         ...turn,
         mcpEndpoint: null,
-        sessionRef: await this.lastSessionRef(ctx, engine),
+        sessionRef: await this.lastSessionRef(ctx, engine, instructionsHash),
         signal: controller.signal,
       });
       for await (const output of outputs) {
-        await this.emit(stamp(output, ctx, engine));
+        await this.emit(stamp(output, ctx, engine, instructionsHash));
       }
       await this.emit(makeEvent('turn.completed', ctx, {}));
     } catch (error) {
@@ -266,7 +276,12 @@ function sessionKey(threadId: string, botId: string | null, engine: string): str
 }
 
 /** A driver output plus the context only the harness knows. */
-function stamp(output: DriverOutput, ctx: EventContext, engine: string): CanonicalEvent {
+/** Enough to tell two sets of instructions apart; the text itself is not stored with the session. */
+function hashInstructions(instructions: string): string {
+  return createHash('sha256').update(instructions).digest('hex').slice(0, 16);
+}
+
+function stamp(output: DriverOutput, ctx: EventContext, engine: string, instructionsHash: string): CanonicalEvent {
   switch (output.type) {
     case 'text.delta':
       return makeEvent('text.delta', ctx, output.data);
@@ -279,6 +294,6 @@ function stamp(output: DriverOutput, ctx: EventContext, engine: string): Canonic
     case 'tool.result':
       return makeEvent('tool.result', ctx, output.data);
     case 'session.ref':
-      return makeEvent('session.ref', ctx, { engine, sessionRef: output.data.sessionRef });
+      return makeEvent('session.ref', ctx, { engine, sessionRef: output.data.sessionRef, instructionsHash });
   }
 }

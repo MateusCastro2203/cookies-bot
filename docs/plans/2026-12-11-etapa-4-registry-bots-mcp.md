@@ -52,6 +52,15 @@ conta no stream (`tool.requested`, `tool.result`). Na etapa 6 o repasse é troca
   `protocolVersion`, `capabilities: {tools:{}}`, `serverInfo`), `notifications/initialized` (sem
   resposta), `tools/list`, `tools/call` → `{content:[{type:'text',text}], isError?}`.
 
+### Medido durante a execução (2026-12-11)
+
+- `--resume <sessão>` com um `--system-prompt` diferente: o CLI **ignora o novo** e segue o prompt
+  com que a sessão foi criada (3 turnos medidos; sessão nova com o mesmo prompt obedece). Logo,
+  "editar instruções vale no turno seguinte" exige sessão nova. Decisão: `session.ref` passa a
+  guardar `instructionsHash` (16 hex do SHA-256 das instruções) e o harness só retoma a sessão se
+  o hash atual for igual. Custo: ao editar as instruções o bot perde a memória da conversa no
+  engine (as mensagens continuam na tela). Sessões gravadas antes disso (sem hash) não são retomadas.
+
 ## Review Focus
 
 1. Arquivo `bots.json` corrompido ou editado à mão com lixo → o app abre, avisa no log e usa os

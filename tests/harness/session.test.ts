@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { EventBus } from '../../src/core/bus.ts';
-import type { CanonicalEvent } from '../../src/core/events.ts';
+import { makeEvent, type CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
 import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
 import { fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
@@ -293,5 +293,84 @@ describe('Harness and the bot source', () => {
     release();
     await harness.idle();
     expect(harness.isBotBusy('a')).toBe(false);
+  });
+});
+
+describe('Harness sessions and edited instructions', () => {
+  // Measured on the claude CLI: a resumed session keeps the system prompt it was
+  // created with and ignores a new one. So new instructions need a new session.
+  function mutableBot(instructions: string) {
+    let current: BotConfig = { id: 'a', name: 'A', instructions, model: 'eng/m', mcpServers: [] };
+    return {
+      source: { list: () => [current], get: (id: string) => (id === 'a' ? current : null) },
+      edit: (change: Partial<BotConfig>) => {
+        current = { ...current, ...change };
+      },
+    };
+  }
+
+  test('after the instructions change, the next turn starts a new session', async () => {
+    const eng = sessionDriver('eng', [['s1'], ['s1'], ['s2'], ['s2']]);
+    const bot = mutableBot('old');
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: bot.source });
+
+    await say(harness, 'a');
+    await say(harness, 'a');
+    bot.edit({ instructions: 'new' });
+    await say(harness, 'a');
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, 's1', null, 's2']);
+  });
+
+  test('changing only the name, the model or the servers keeps the session', async () => {
+    const eng = sessionDriver('eng', [['s1'], ['s1'], ['s1'], ['s1']]);
+    const bot = mutableBot('same');
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: bot.source, mcpCatalog: {} });
+
+    await say(harness, 'a');
+    bot.edit({ name: 'Renamed' });
+    await say(harness, 'a');
+    bot.edit({ model: 'eng/big' });
+    await say(harness, 'a');
+    bot.edit({ mcpServers: ['notes'] });
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, 's1', 's1', 's1']);
+  });
+
+  test('the instructions a session was created with survive a restart', async () => {
+    const first = sessionDriver('eng', [['s1']]);
+    const bot = mutableBot('old');
+    await say(new Harness({ bus, store, drivers: { eng: first.driver }, bots: bot.source }), 'a');
+
+    const same = sessionDriver('eng', [['s1']]);
+    await say(new Harness({ bus, store, drivers: { eng: same.driver }, bots: bot.source }), 'a');
+    expect(same.received).toEqual(['s1']);
+
+    bot.edit({ instructions: 'new' });
+    const edited = sessionDriver('eng', [['s2']]);
+    await say(new Harness({ bus, store, drivers: { eng: edited.driver }, bots: bot.source }), 'a');
+    expect(edited.received).toEqual([null]);
+  });
+
+  test('a session recorded before instructions were tracked is not resumed', async () => {
+    await store.append(makeEvent('session.ref', { threadId: 'room', turnId: 't0', botId: 'a' }, { engine: 'eng', sessionRef: 'legacy' }));
+    const eng = sessionDriver('eng', [['s1']]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: mutableBot('any').source });
+
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null]);
+  });
+
+  test('the recorded session says which instructions it belongs to, without storing them', async () => {
+    const eng = sessionDriver('eng', [['s1']]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots: mutableBot('top secret instructions').source });
+    await say(harness, 'a');
+
+    const ref = seen.find((e) => e.type === 'session.ref')!;
+    expect(ref.type === 'session.ref' && ref.data.instructionsHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(JSON.stringify(ref)).not.toContain('top secret');
   });
 });

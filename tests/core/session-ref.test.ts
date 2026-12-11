@@ -10,7 +10,14 @@ describe('session.ref event', () => {
     expect(parseEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
   });
 
+  test('may carry the hash of the instructions the session was created with', () => {
+    const event = makeEvent('session.ref', ctx, { engine: 'claude', sessionRef: 'abc', instructionsHash: '0123456789abcdef' });
+    expect(parseEvent(JSON.parse(JSON.stringify(event)))).toEqual(event);
+  });
+
   test.each([
+    ['empty instructionsHash', { engine: 'claude', sessionRef: 'abc', instructionsHash: '' }],
+    ['instructionsHash over 64 chars', { engine: 'claude', sessionRef: 'abc', instructionsHash: 'x'.repeat(65) }],
     ['empty sessionRef', { engine: 'claude', sessionRef: '' }],
     ['empty engine', { engine: '', sessionRef: 'abc' }],
     ['sessionRef over 200 chars', { engine: 'claude', sessionRef: 'x'.repeat(201) }],

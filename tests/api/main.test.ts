@@ -203,6 +203,93 @@ describe('core process', () => {
     expect(alive).toBe(false);
   }, 20_000);
 
+  test('the first run writes bots.json with the four default bots', async () => {
+    const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0' });
+    await core.port;
+    const saved = JSON.parse(await readFile(join(home, 'bots.json'), 'utf8')) as {
+      version: number;
+      bots: { id: string; mcpServers: string[] }[];
+    };
+    expect(saved.version).toBe(1);
+    expect(saved.bots.map((b) => [b.id, b.mcpServers])).toEqual([
+      ['biscoito', []],
+      ['arquivista', ['notes']],
+      ['migalha', []],
+      ['farelo', []],
+    ]);
+  }, 20_000);
+
+  test('a bot created over HTTP is still there after the core restarts', async () => {
+    const headers = { Authorization: 'Bearer secret', 'content-type': 'application/json' };
+    const first = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0' });
+    const created = await fetch(`http://127.0.0.1:${await first.port}/bots`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ name: 'Padeiro', instructions: 'Talk about bread.', model: 'fake/fast', mcpServers: ['notes'] }),
+    });
+    expect(created.status).toBe(201);
+    first.proc.kill('SIGTERM');
+    expect(await first.exited).toBe(0);
+
+    const second = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0' });
+    const listed = (await (await fetch(`http://127.0.0.1:${await second.port}/bots`, { headers })).json()) as {
+      bots: { id: string; instructions: string }[];
+    };
+    expect(listed.bots.at(-1)).toMatchObject({ id: 'padeiro', instructions: 'Talk about bread.' });
+    expect(listed.bots).toHaveLength(5);
+  }, 20_000);
+
+  test('the engines and the MCP catalog are served, without any command or path', async () => {
+    const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0', COOKIES_CLAUDE_BIN: fakeClaude });
+    const base = `http://127.0.0.1:${await core.port}`;
+    const headers = { Authorization: 'Bearer secret' };
+    const engines = (await (await fetch(`${base}/engines`, { headers })).json()) as { engines: { id: string; installed: boolean }[] };
+    expect(engines.engines.map((e) => [e.id, e.installed])).toEqual(expect.arrayContaining([['claude', true], ['fake', true]]));
+    const servers = await (await fetch(`${base}/mcp-servers`, { headers })).text();
+    expect(JSON.parse(servers).servers.map((s: { name: string }) => s.name)).toEqual(['notes']);
+    expect(servers).not.toContain('notes.mjs');
+    expect(servers).not.toContain('NOTES_DIR');
+  }, 20_000);
+
+  test('Arquivista hands the notes server to the CLI and its tool calls are recorded', async () => {
+    const argsFile = join(home, 'args.json');
+    const core = start({
+      COOKIES_TOKEN: 'secret',
+      COOKIES_PORT: '0',
+      COOKIES_CLAUDE_BIN: fakeClaude,
+      FAKE_CLAUDE_MODE: 'tools',
+      FAKE_CLAUDE_ARGSFILE: argsFile,
+    });
+    const base = `http://127.0.0.1:${await core.port}`;
+    const headers = { Authorization: 'Bearer secret', 'content-type': 'application/json' };
+    await fetch(`${base}/threads/dm-arquivista/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ botId: 'arquivista', text: 'o que foi decidido na segunda?' }),
+    });
+
+    let events: { type: string; data: Record<string, unknown> }[] = [];
+    for (let attempt = 0; attempt < 200 && events.at(-1)?.type !== 'turn.completed'; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      events = ((await (await fetch(`${base}/threads/dm-arquivista/events`, { headers })).json()) as { events: typeof events }).events;
+    }
+    expect(events.at(-1)!.type).toBe('turn.completed');
+    expect(events.filter((e) => e.type === 'tool.requested')).toHaveLength(4);
+    expect(events.filter((e) => e.type === 'tool.result').map((e) => e.data.ok)).toEqual([true, true, true, false]);
+
+    const { args } = JSON.parse(await readFile(argsFile, 'utf8')) as { args: string[] };
+    const config = JSON.parse(args[args.indexOf('--mcp-config') + 1]!) as {
+      mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+    };
+    const repo = join(import.meta.dirname, '../..');
+    expect(config.mcpServers.notes).toEqual({
+      command: process.execPath,
+      args: [join(repo, 'mcp-servers/notes.mjs')],
+      env: { NOTES_DIR: join(repo, 'config/notes-sample') },
+    });
+    expect(args[args.indexOf('--allowedTools') + 1]).toBe('mcp__notes');
+  }, 20_000);
+
   test('a port that is not a number is rejected with code 1', async () => {
     const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: 'abc' });
     expect(await core.exited).toBe(1);
