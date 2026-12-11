@@ -499,6 +499,30 @@ describe('managing bots', () => {
   });
 });
 
+describe('internal tools of a bot', () => {
+  const body = { name: 'Boss', instructions: '', model: 'fake/fast', mcpServers: [] };
+
+  test('GET /internal-tools lists what a bot can be given', async () => {
+    const res = await app.request('/internal-tools', { headers: auth });
+    expect(await res.json()).toEqual({ tools: ['delegate', 'read_thread'] });
+    expect((await app.request('/internal-tools')).status).toBe(401);
+  });
+
+  test('a bot is created and edited with internal tools; leaving them out means none', async () => {
+    const created = await post('/bots', { ...body, internalTools: ['delegate'] });
+    expect(created.status).toBe(201);
+    expect(((await created.json()) as { bot: BotConfig }).bot.internalTools).toEqual(['delegate']);
+    const edited = await send('PUT', '/bots/boss', body);
+    expect(((await edited.json()) as { bot: BotConfig }).bot.internalTools).toEqual([]);
+  });
+
+  test.each([[['fly']], [['delegate', 'delegate']], ['delegate'], [[{}]]])('internalTools %j → 400 naming the field', async (internalTools) => {
+    const res = await post('/bots', { ...body, internalTools });
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: expect.stringMatching(/invalid_(bot|body)/) });
+  });
+});
+
 describe('engines and MCP servers', () => {
   test('GET /engines reports each driver; one whose probe throws counts as not installed', async () => {
     const res = await app.request('/engines', { headers: auth });

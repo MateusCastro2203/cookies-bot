@@ -12,12 +12,25 @@ function failureText(t: Dict, error: string): string {
 /** How close to the bottom still counts as "following the conversation". */
 const FOLLOW_THRESHOLD_PX = 80;
 
-export function Thread(props: { bot: BotConfig; thread: ThreadState }) {
+export function Thread(props: {
+  /** The bot this conversation is with. */
+  bot: BotConfig;
+  /** Every bot, to sign the messages of bots that were asked to help. */
+  bots: BotConfig[];
+  thread: ThreadState;
+}) {
   const { t } = useT();
   const scroller = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const { messages } = props.thread;
   const last = messages.at(-1);
+  // A bot that was deleted is still named in old messages, by its id.
+  const nameOf = (botId: string | null) => props.bots.find((bot) => bot.id === botId)?.name ?? botId ?? props.bot.name;
+  /** Who delegated this message's turn, when it is a child turn whose parent is still in the thread. */
+  const askerOf = (parentTurnId: string | null) => {
+    const parent = parentTurnId === null ? undefined : messages.find((m) => m.id === parentTurnId);
+    return parent ? nameOf(parent.botId) : null;
+  };
 
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -44,8 +57,23 @@ export function Thread(props: { bot: BotConfig; thread: ThreadState }) {
       ) : (
         <ol>
           {messages.map((message) => (
-            <li key={message.id} className="message" data-role={message.role} data-status={message.status}>
-              <span className="author">{message.role === 'user' ? t.you : props.bot.name}</span>
+            <li
+              key={message.id}
+              className="message"
+              data-role={message.role}
+              data-status={message.status}
+              data-child={message.parentTurnId !== null ? 'true' : undefined}
+            >
+              <span className="author">{message.role === 'user' ? t.you : nameOf(message.botId)}</span>
+              {message.task !== null && (
+                <p className="task">
+                  {(() => {
+                    const asker = askerOf(message.parentTurnId);
+                    return asker === null ? t.delegated : t.delegatedBy(asker);
+                  })()}{' '}
+                  {message.task}
+                </p>
+              )}
               <div className="bubble">
                 {message.text}
                 {message.status === 'streaming' && <span className="cursor" aria-label={t.working} />}

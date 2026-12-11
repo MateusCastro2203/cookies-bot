@@ -19,7 +19,7 @@ import { mountGateway } from '../gateway/http.ts';
 import type { TurnTokens } from '../gateway/tokens.ts';
 import { EngineUnavailableError, TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
 import type { McpServerEntry } from '../registry/mcp-catalog.ts';
-import { BotLimitError, InvalidBotError, type BotInput, type BotRegistry } from '../registry/registry.ts';
+import { BotLimitError, INTERNAL_TOOLS, InvalidBotError, type BotInput, type BotRegistry } from '../registry/registry.ts';
 
 const MAX_TEXT_LENGTH = 200_000;
 const PING_INTERVAL_MS = 15_000;
@@ -145,6 +145,9 @@ export function createApp(deps: AppDeps): Hono {
   app.get('/mcp-servers', (c) =>
     c.json({ servers: Object.values(mcpCatalog).map(({ name, description }) => ({ name, description })) }),
   );
+
+  /** Tools of the core itself that a bot can be given. The window shows them as checkboxes. */
+  app.get('/internal-tools', (c) => c.json({ tools: INTERNAL_TOOLS }));
 
   app.get('/threads/:id/events', async (c) => {
     return c.json({ events: await harness.history(c.req.param('id')) });

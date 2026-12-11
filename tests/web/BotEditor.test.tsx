@@ -18,6 +18,7 @@ function fakeApi(overrides: Partial<Api> = {}) {
   const api = {
     listEngines: vi.fn(async () => engines),
     listMcpServers: vi.fn(async () => servers),
+    listInternalTools: vi.fn(async () => ['delegate', 'read_thread']),
     createBot: vi.fn(async (input) => ({ id: 'new-bot', ...input })),
     updateBot: vi.fn(async (id, input) => ({ id, ...input })),
     deleteBot: vi.fn(async () => {}),
@@ -55,7 +56,7 @@ describe('BotEditor', () => {
     click(en.editor.save);
 
     await waitFor(() => expect(handlers.onSaved).toHaveBeenCalled());
-    const created = { name: 'Scribe', instructions: 'Write things down.', model: 'fake/careful', mcpServers: ['notes'] };
+    const created = { name: 'Scribe', instructions: 'Write things down.', model: 'fake/careful', mcpServers: ['notes'], internalTools: [] };
     expect(api.createBot).toHaveBeenCalledWith(created);
     expect(handlers.onSaved).toHaveBeenCalledWith({ id: 'new-bot', ...created });
   });
@@ -78,6 +79,7 @@ describe('BotEditor', () => {
       instructions: 'help',
       model: 'fake/careful',
       mcpServers: ['notes'],
+      internalTools: [],
     });
     expect(api.createBot).not.toHaveBeenCalled();
   });
@@ -187,5 +189,47 @@ describe('BotEditor', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(en.errors.network);
     click(en.editor.cancel);
     expect(handlers.onCancel).toHaveBeenCalled();
+  });
+
+  describe('internal tools', () => {
+    const box = (name: RegExp) => screen.getByRole('checkbox', { name }) as HTMLInputElement;
+
+    test('each internal tool is a checkbox with an explanation; checked ones are saved', async () => {
+      const api = fakeApi();
+      const handlers = await open(api);
+      expect(screen.getByText(en.editor.internalTools)).toBeTruthy();
+      expect(screen.getByText(en.editor.internalToolHints.delegate)).toBeTruthy();
+      expect(box(/delegate/).checked).toBe(false);
+
+      type(en.editor.name, 'Boss');
+      fireEvent.click(box(/delegate/));
+      click(en.editor.save);
+      await waitFor(() => expect(handlers.onSaved).toHaveBeenCalled());
+      expect(api.createBot).toHaveBeenCalledWith(expect.objectContaining({ name: 'Boss', internalTools: ['delegate'] }));
+    });
+
+    test('an existing bot opens with its internal tools checked and can lose one', async () => {
+      const api = fakeApi();
+      const handlers = await open(api, { ...existing, internalTools: ['delegate', 'read_thread'] });
+      expect(box(/delegate/).checked).toBe(true);
+      expect(box(/read_thread/).checked).toBe(true);
+      fireEvent.click(box(/read_thread/));
+      click(en.editor.save);
+      await waitFor(() => expect(handlers.onSaved).toHaveBeenCalled());
+      expect(api.updateBot).toHaveBeenCalledWith('helper', expect.objectContaining({ internalTools: ['delegate'] }));
+    });
+
+    test('a refused internal tool is explained next to the boxes', async () => {
+      const api = fakeApi({ createBot: vi.fn(async () => Promise.reject(new ApiError('invalid_bot', 400, 'internalTools'))) });
+      await open(api);
+      type(en.editor.name, 'Boss');
+      click(en.editor.save);
+      expect(await screen.findByText(en.editor.fieldErrors.internalTools)).toBeTruthy();
+    });
+
+    test('a core that offers no internal tools shows no such section', async () => {
+      await open(fakeApi({ listInternalTools: vi.fn(async () => []) }));
+      expect(screen.queryByText(en.editor.internalTools)).toBeNull();
+    });
   });
 });

@@ -37,6 +37,8 @@ export type Api = {
   deleteBot(id: string): Promise<void>;
   listEngines(): Promise<EngineInfo[]>;
   listMcpServers(): Promise<McpServerInfo[]>;
+  /** Tools of the core itself that a bot can be given (delegate, read_thread). */
+  listInternalTools(): Promise<string[]>;
   history(threadId: string): Promise<CanonicalEvent[]>;
   send(threadId: string, botId: string, text: string): Promise<{ turnId: string }>;
   cancel(turnId: string): Promise<boolean>;
@@ -118,6 +120,10 @@ export function createApi(cfg: ApiConfig, fetchImpl: typeof fetch = fetch): Api 
 
     async listMcpServers() {
       return (await request<{ servers: McpServerInfo[] }>('/mcp-servers')).servers;
+    },
+
+    async listInternalTools() {
+      return (await request<{ tools: string[] }>('/internal-tools')).tools;
     },
 
     async history(threadId) {

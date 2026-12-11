@@ -1,16 +1,18 @@
 // Form to create or edit a bot. A bot is configuration: a name, instructions,
-// which engine and model answer, and which MCP servers it may use.
+// which engine and model answer, which MCP servers it may use, and which of
+// the core's own tools (such as handing a task to another bot) it gets.
 //
 // The window only picks from what the core offers. It can name an MCP server,
 // never describe how one is started.
 
 import { useEffect, useId, useState, type FormEvent } from 'react';
 import type { BotConfig } from '../../../src/harness/harness.ts';
+import type { InternalTool } from '../../../src/registry/registry.ts';
 import { ApiError, type Api, type EngineInfo, type McpServerInfo } from '../api.ts';
 import { errorText, useT } from '../i18n/index.ts';
 
-type Field = 'name' | 'instructions' | 'model' | 'mcpServers';
-const FIELDS: readonly string[] = ['name', 'instructions', 'model', 'mcpServers'];
+type Field = 'name' | 'instructions' | 'model' | 'mcpServers' | 'internalTools';
+const FIELDS: readonly string[] = ['name', 'instructions', 'model', 'mcpServers', 'internalTools'];
 
 const usable = (engine: EngineInfo) => engine.installed && engine.loggedIn;
 
@@ -30,13 +32,14 @@ export function BotEditor(props: {
   const { api, bot } = props;
   const { t, lang } = useT();
   const ids = useId();
-  const [options, setOptions] = useState<{ engines: EngineInfo[]; servers: McpServerInfo[] } | null>(null);
+  const [options, setOptions] = useState<{ engines: EngineInfo[]; servers: McpServerInfo[]; internal: string[] } | null>(null);
 
   const [name, setName] = useState(bot?.name ?? '');
   const [instructions, setInstructions] = useState(bot?.instructions ?? '');
   const [engine, setEngine] = useState(bot ? splitModel(bot.model)[0] : '');
   const [model, setModel] = useState(bot ? splitModel(bot.model)[1] : '');
   const [servers, setServers] = useState<string[]>(bot?.mcpServers ?? []);
+  const [internal, setInternal] = useState<string[]>(bot?.internalTools ?? []);
 
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
@@ -46,10 +49,10 @@ export function BotEditor(props: {
 
   useEffect(() => {
     let alive = true;
-    Promise.all([api.listEngines(), api.listMcpServers()])
-      .then(([engines, catalog]) => {
+    Promise.all([api.listEngines(), api.listMcpServers(), api.listInternalTools()])
+      .then(([engines, catalog, internalTools]) => {
         if (!alive) return;
-        setOptions({ engines, servers: catalog });
+        setOptions({ engines, servers: catalog, internal: internalTools });
         if (bot === null) {
           const first = engines.find(usable);
           if (first) {
@@ -106,6 +109,10 @@ export function BotEditor(props: {
     setServers((all) => (all.includes(server) ? all.filter((s) => s !== server) : [...all, server]));
   }
 
+  function toggleInternal(tool: string) {
+    setInternal((all) => (all.includes(tool) ? all.filter((x) => x !== tool) : [...all, tool]));
+  }
+
   function fail(error: unknown) {
     if (error instanceof ApiError && error.code === 'invalid_bot' && FIELDS.includes(error.field ?? '')) {
       setFieldError(error.field as Field);
@@ -121,7 +128,7 @@ export function BotEditor(props: {
     setBusy(true);
     setFieldError(null);
     setNotice(null);
-    const input = { name, instructions, model: `${engine}/${model}`, mcpServers: servers };
+    const input = { name, instructions, model: `${engine}/${model}`, mcpServers: servers, internalTools: internal as InternalTool[] };
     try {
       props.onSaved(bot ? await api.updateBot(bot.id, input) : await api.createBot(input));
     } catch (error) {
@@ -241,6 +248,22 @@ export function BotEditor(props: {
         ))}
       </fieldset>
       {errorFor('mcpServers')}
+
+      {options.internal.length > 0 && (
+        <fieldset>
+          <legend>{t.editor.internalTools}</legend>
+          {options.internal.map((tool) => (
+            <label key={tool} className="check">
+              <input type="checkbox" checked={internal.includes(tool)} onChange={() => toggleInternal(tool)} />
+              <span>
+                <code>{tool}</code>
+                <span className="field-hint">{t.editor.internalToolHints[tool] ?? ''}</span>
+              </span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+      {errorFor('internalTools')}
 
       {(!modelOk || staleServers.length > 0) && <p className="field-hint">{t.editor.chooseValid}</p>}
 

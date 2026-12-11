@@ -11,6 +11,10 @@ import { resolveHome, ThreadStore } from '../core/store.ts';
 import { ClaudeDriver } from '../drivers/claude.ts';
 import type { Driver } from '../drivers/driver.ts';
 import { FakeDriver, loadFakeScript } from '../drivers/fake.ts';
+import { Connectors } from '../gateway/connectors.ts';
+import { Gateway } from '../gateway/gateway.ts';
+import { internalTools } from '../gateway/internal-tools.ts';
+import { TurnTokens } from '../gateway/tokens.ts';
 import { Harness } from '../harness/harness.ts';
 import { loadMcpCatalog } from '../registry/mcp-catalog.ts';
 import { BotRegistry, type BotConfig } from '../registry/registry.ts';
@@ -69,13 +73,28 @@ const registry = await BotRegistry.open({
   engines: () => ENGINE_MODELS,
   mcpServers: Object.keys(mcpCatalog),
 });
-const harness = new Harness({ bus, store, drivers, bots: registry });
+
+// The gateway: the one MCP server every engine is given. The harness hands each
+// turn a token; the gateway uses it to know which bot is calling.
+const tokens = new TurnTokens();
+const connectors = new Connectors(mcpCatalog);
+/** Known only once the server is listening; until then a turn would get no tools. */
+let gatewayUrl: string | null = null;
+const harness = new Harness({ bus, store, drivers, bots: registry, tokens, gatewayUrl: () => gatewayUrl });
+const gateway = new Gateway({
+  bots: registry,
+  connectors,
+  internal: internalTools({ harness, bots: registry }),
+  catalog: Object.keys(mcpCatalog),
+  emit: (event) => harness.emit(event),
+});
 await harness.recoverInterrupted();
 
-const app = createApp({ harness, bus, registry, drivers, mcpCatalog, token, allowedOrigins });
+const app = createApp({ harness, bus, registry, drivers, mcpCatalog, token, allowedOrigins, gateway: { gateway, tokens } });
 
 // Loopback only: the core must never be reachable from another machine.
 const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, (info) => {
+  gatewayUrl = `http://127.0.0.1:${info.port}/mcp`;
   console.log(`COOKIES_LISTENING ${JSON.stringify({ port: info.port })}`);
 }) as Server;
 
@@ -95,6 +114,8 @@ async function shutdown(): Promise<void> {
   await harness.idle();
   // Engine processes run in their own groups: they are stopped here, or they would outlive us.
   await Promise.all(Object.values(drivers).map((driver) => driver.stop?.()));
+  // So are the MCP servers the core started.
+  await connectors.stop();
   // Open SSE streams would keep the process alive forever.
   server.closeAllConnections();
   process.exit(0);

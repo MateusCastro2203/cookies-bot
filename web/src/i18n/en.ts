@@ -25,6 +25,8 @@ export const en: Dict = {
   editBot: 'Edit',
   noBots: 'No bots yet. Create one with "New bot".',
   toolCalls: 'Tools used',
+  delegatedBy: (name: string) => `${name} asked:`,
+  delegated: 'Delegated task:',
   tool: {
     running: 'running',
     ok: 'ok',
@@ -41,6 +43,11 @@ export const en: Dict = {
     model: 'Model',
     mcpServers: 'MCP servers',
     noMcpServers: 'No servers in the catalog.',
+    internalTools: 'Internal tools',
+    internalToolHints: {
+      delegate: 'Hand a task to another bot and get its answer back.',
+      read_thread: 'Read the finished messages of this conversation.',
+    },
     notInstalled: 'not installed',
     notLoggedIn: 'not logged in',
     unavailable: 'unavailable',
@@ -56,6 +63,7 @@ export const en: Dict = {
       instructions: 'Instructions can have at most 20,000 characters.',
       model: 'This engine or model is not available.',
       mcpServers: 'One of the chosen servers is not available.',
+      internalTools: 'One of the chosen internal tools is not available.',
     },
   },
   errors: {

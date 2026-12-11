@@ -26,6 +26,9 @@ export const pt = {
   editBot: 'Editar',
   noBots: 'Nenhum bot ainda. Crie um em "Novo bot".',
   toolCalls: 'Ferramentas usadas',
+  /** Shown above a delegated answer, followed by the task. */
+  delegatedBy: (name: string) => `${name} pediu:`,
+  delegated: 'Tarefa delegada:',
   tool: {
     running: 'em andamento',
     ok: 'ok',
@@ -42,6 +45,11 @@ export const pt = {
     model: 'Modelo',
     mcpServers: 'Servidores MCP',
     noMcpServers: 'Nenhum servidor no catálogo.',
+    internalTools: 'Ferramentas internas',
+    internalToolHints: {
+      delegate: 'Pedir uma tarefa a outro bot e receber a resposta.',
+      read_thread: 'Ler as mensagens já concluídas desta conversa.',
+    } as Record<string, string>,
     notInstalled: 'não instalado',
     notLoggedIn: 'sem login',
     unavailable: 'indisponível',
@@ -57,6 +65,7 @@ export const pt = {
       instructions: 'As instruções podem ter no máximo 20 000 caracteres.',
       model: 'Este engine ou modelo não está disponível.',
       mcpServers: 'Um dos servidores escolhidos não está disponível.',
+      internalTools: 'Uma das ferramentas internas escolhidas não está disponível.',
     },
   },
   errors: {

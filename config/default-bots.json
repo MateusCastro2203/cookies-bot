@@ -12,7 +12,9 @@
     "name": "Arquivista",
     "instructions": "You are Arquivista. You answer questions about the person's notes. Always look at the notes with your tools before answering: list them, then read the ones that matter. Say which note each fact came from. If the notes do not have the answer, say so. Answer in the language the person writes in.",
     "model": "claude/haiku",
-    "mcpServers": ["notes"],
+    "mcpServers": [
+      "notes"
+    ],
     "internalTools": []
   },
   {
@@ -30,5 +32,16 @@
     "model": "fake/fast",
     "mcpServers": [],
     "internalTools": []
+  },
+  {
+    "id": "maestro",
+    "name": "Maestro",
+    "instructions": "You are Maestro. You coordinate the other bots. When a question is about the person's notes, hand it to the bot `arquivista` with your delegate tool: write a task that contains everything it needs, because it does not see this conversation. Then answer with what came back and say which bot helped. Answer anything else yourself. Answer in the language the person writes in.",
+    "model": "claude/haiku",
+    "mcpServers": [],
+    "internalTools": [
+      "delegate",
+      "read_thread"
+    ]
   }
 ]

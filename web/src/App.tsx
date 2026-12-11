@@ -73,7 +73,7 @@ function Chat(props: { apiBase: string; token: string }) {
                 {t.editBot}
               </button>
             </header>
-            <Thread key={selected.id} bot={selected} thread={thread} />
+            <Thread key={selected.id} bot={selected} bots={bots} thread={thread} />
             <Composer
               key={`composer-${selected.id}`}
               botName={selected.name}
