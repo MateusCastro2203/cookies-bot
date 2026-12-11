@@ -72,7 +72,7 @@ const registry = await BotRegistry.open({
 const harness = new Harness({ bus, store, drivers, bots: registry, mcpCatalog });
 await harness.recoverInterrupted();
 
-const app = createApp({ harness, bus, token, allowedOrigins });
+const app = createApp({ harness, bus, registry, drivers, mcpCatalog, token, allowedOrigins });
 
 // Loopback only: the core must never be reachable from another machine.
 const server = serve({ fetch: app.fetch, hostname: '127.0.0.1', port }, (info) => {

@@ -13,12 +13,20 @@ import { z } from 'zod';
 import type { EventBus } from '../core/bus.ts';
 import type { CanonicalEvent } from '../core/events.ts';
 import { InvalidThreadIdError } from '../core/store.ts';
+import type { Driver, ProbeResult } from '../drivers/driver.ts';
 import { TurnActiveError, UnknownBotError, type Harness } from '../harness/harness.ts';
+import type { McpServerEntry } from '../registry/mcp-catalog.ts';
+import { BotLimitError, InvalidBotError, type BotRegistry } from '../registry/registry.ts';
 
 const MAX_TEXT_LENGTH = 200_000;
 const PING_INTERVAL_MS = 15_000;
 /** A client this far behind is dropped; it reconnects and re-reads the history. */
 const MAX_PENDING_EVENTS = 5_000;
+/** Probing an engine starts a process; the answer is reused for this long. */
+const PROBE_CACHE_MS = 30_000;
+
+/** Thrown when a bot with a turn running is edited or deleted. */
+class BotBusyError extends Error {}
 
 const messageBody = z.object({
   botId: z.string().min(1),
@@ -28,8 +36,20 @@ const messageBody = z.object({
     .refine((value) => value.trim() !== ''),
 });
 
+// Shape only. Strict on purpose: a body cannot carry an id, a command or
+// anything else the registry does not expect. Values are judged by the registry.
+const botBody = z.strictObject({
+  name: z.string(),
+  instructions: z.string(),
+  model: z.string(),
+  mcpServers: z.array(z.string()),
+});
+
 export type AppDeps = {
   harness: Harness;
+  registry: Pick<BotRegistry, 'create' | 'update' | 'remove'>;
+  drivers: Record<string, Driver>;
+  mcpCatalog: Record<string, McpServerEntry>;
   bus: EventBus;
   /** Per-launch secret. Without it any page open in the browser could drive the core. */
   token: string;
@@ -44,7 +64,22 @@ function tokenMatches(header: string | undefined, token: string): boolean {
 }
 
 export function createApp(deps: AppDeps): Hono {
-  const { harness, bus, token, allowedOrigins } = deps;
+  const { harness, bus, registry, drivers, mcpCatalog, token, allowedOrigins } = deps;
+
+  let probed: { at: number; result: Promise<({ id: string } & ProbeResult)[]> } | null = null;
+  function probeEngines() {
+    if (probed === null || Date.now() - probed.at > PROBE_CACHE_MS) {
+      const result = Promise.all(
+        Object.entries(drivers).map(async ([id, driver]) => {
+          // An engine that cannot even be probed is, for the window, not installed.
+          const probe = await driver.probe().catch(() => ({ installed: false, loggedIn: false, models: [] }));
+          return { id, installed: probe.installed, loggedIn: probe.loggedIn, models: probe.models };
+        }),
+      );
+      probed = { at: Date.now(), result };
+    }
+    return probed.result;
+  }
   const app = new Hono();
 
   // CORS runs first so a preflight (which carries no token) is answered here.
@@ -53,7 +88,7 @@ export function createApp(deps: AppDeps): Hono {
     cors({
       origin: (origin) => (allowedOrigins.includes(origin) ? origin : null),
       allowHeaders: ['Authorization', 'Content-Type'],
-      allowMethods: ['GET', 'POST', 'OPTIONS'],
+      allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
     }),
   );
 
@@ -67,6 +102,35 @@ export function createApp(deps: AppDeps): Hono {
   });
 
   app.get('/bots', (c) => c.json({ bots: harness.listBots() }));
+
+  app.post('/bots', async (c) => {
+    const body = botBody.safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: 'invalid_body' }, 400);
+    return c.json({ bot: await registry.create(body.data) }, 201);
+  });
+
+  app.put('/bots/:id', async (c) => {
+    const body = botBody.safeParse(await c.req.json().catch(() => undefined));
+    if (!body.success) return c.json({ error: 'invalid_body' }, 400);
+    const id = c.req.param('id');
+    if (harness.isBotBusy(id)) throw new BotBusyError();
+    return c.json({ bot: await registry.update(id, body.data) });
+  });
+
+  // The conversation stays on disk: deleting a bot only removes its configuration.
+  app.delete('/bots/:id', async (c) => {
+    const id = c.req.param('id');
+    if (harness.isBotBusy(id)) throw new BotBusyError();
+    await registry.remove(id);
+    return c.json({ deleted: true });
+  });
+
+  app.get('/engines', async (c) => c.json({ engines: await probeEngines() }));
+
+  // Name and description only: how a server is started never leaves the core.
+  app.get('/mcp-servers', (c) =>
+    c.json({ servers: Object.values(mcpCatalog).map(({ name, description }) => ({ name, description })) }),
+  );
 
   app.get('/threads/:id/events', async (c) => {
     return c.json({ events: await harness.history(c.req.param('id')) });
@@ -142,6 +206,9 @@ export function createApp(deps: AppDeps): Hono {
     if (error instanceof InvalidThreadIdError) return c.json({ error: 'invalid_thread_id' }, 400);
     if (error instanceof UnknownBotError) return c.json({ error: 'unknown_bot' }, 404);
     if (error instanceof TurnActiveError) return c.json({ error: 'turn_active' }, 409);
+    if (error instanceof InvalidBotError) return c.json({ error: 'invalid_bot', field: error.field }, 400);
+    if (error instanceof BotBusyError) return c.json({ error: 'bot_busy' }, 409);
+    if (error instanceof BotLimitError) return c.json({ error: 'bot_limit' }, 409);
     console.error('api: unexpected error', error);
     return c.json({ error: 'internal' }, 500);
   });

@@ -7,36 +7,72 @@ import { EventBus } from '../../src/core/bus.ts';
 import type { CanonicalEvent } from '../../src/core/events.ts';
 import { ThreadStore } from '../../src/core/store.ts';
 import { FakeDriver } from '../../src/drivers/fake.ts';
-import { fixedBots, Harness, type BotConfig } from '../../src/harness/harness.ts';
+import type { Driver } from '../../src/drivers/driver.ts';
+import { Harness, type BotConfig } from '../../src/harness/harness.ts';
+import { BotRegistry } from '../../src/registry/registry.ts';
 
 const TOKEN = 'test-token';
 const ORIGIN = 'http://localhost:5173';
 const auth = { Authorization: `Bearer ${TOKEN}` };
 
-const bots: Omit<BotConfig, 'mcpServers'>[] = [
-  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast' },
-  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful' },
+const bots: BotConfig[] = [
+  { id: 'a', name: 'Bot A', instructions: '', model: 'fake/fast', mcpServers: [] },
+  { id: 'b', name: 'Bot B', instructions: '', model: 'fake/careful', mcpServers: [] },
 ];
+const notesEntry = {
+  name: 'notes',
+  description: { pt: 'Notas', en: 'Notes' },
+  command: '/secret/bin/node',
+  args: ['/secret/path/notes.mjs'],
+  env: { NOTES_DIR: '/secret/notes' },
+};
 
 let root: string;
 let bus: EventBus;
 let harness: Harness;
+let registry: BotRegistry;
+let probes: number;
 let app: ReturnType<typeof createApp>;
 
-function build(delayMs = 0) {
+async function build(delayMs = 0, limit?: BotConfig[]) {
   bus = new EventBus();
-  harness = new Harness({
-    bus,
-    store: new ThreadStore(root),
-    drivers: {
-      fake: new FakeDriver({
-        delayMs,
-        replies: [{ match: '^long', chunks: Array.from({ length: 30 }, (_, i) => `w${i} `) }],
-      }),
-    },
-    bots: fixedBots(bots),
+  probes = 0;
+  const fake = new FakeDriver({
+    delayMs,
+    replies: [{ match: '^long', chunks: Array.from({ length: 30 }, (_, i) => `w${i} `) }],
   });
-  app = createApp({ harness, bus, token: TOKEN, allowedOrigins: [ORIGIN] });
+  const missing: Driver = {
+    id: 'missing',
+    async probe() {
+      probes += 1;
+      return { installed: false, loggedIn: false, models: [] };
+    },
+    async *runTurn() {},
+  };
+  const broken: Driver = {
+    id: 'broken',
+    async probe() {
+      throw new Error('probe exploded');
+    },
+    async *runTurn() {},
+  };
+  const drivers = { fake, missing, broken };
+  registry = await BotRegistry.open({
+    file: join(root, `bots-${Math.random().toString(36).slice(2)}.json`),
+    defaults: limit ?? bots,
+    engines: () => ({ fake: ['fast', 'careful'] }),
+    mcpServers: ['notes'],
+  });
+  harness = new Harness({ bus, store: new ThreadStore(root), drivers, bots: registry, mcpCatalog: { notes: notesEntry } });
+  app = createApp({ harness, bus, registry, drivers, mcpCatalog: { notes: notesEntry }, token: TOKEN, allowedOrigins: [ORIGIN] });
+}
+
+function send(method: 'PUT' | 'DELETE', path: string, body?: unknown, headers: Record<string, string> = auth) {
+  return app.request(path, {
+    method,
+    headers: { 'content-type': 'application/json', ...headers },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
 }
 
 function post(path: string, body: unknown, headers: Record<string, string> = auth) {
@@ -73,7 +109,7 @@ async function readSse(res: Response, until: (events: CanonicalEvent[]) => boole
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'cookies-api-'));
-  build();
+  await build();
 });
 
 afterEach(async () => {
@@ -113,7 +149,7 @@ describe('bots and history', () => {
   test('GET /bots lists the bots', async () => {
     const res = await app.request('/bots', { headers: auth });
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ bots: bots.map((bot) => ({ ...bot, mcpServers: [] })) });
+    expect(await res.json()).toEqual({ bots });
   });
 
   test('GET events of a thread with no history returns an empty list', async () => {
@@ -167,7 +203,7 @@ describe('messages', () => {
   });
 
   test('a thread with an active turn → 409', async () => {
-    build(10);
+    await build(10);
     await post('/threads/dm-a/messages', { botId: 'a', text: 'long story' });
     const res = await post('/threads/dm-a/messages', { botId: 'a', text: 'again' });
     expect(res.status).toBe(409);
@@ -190,7 +226,7 @@ describe('messages', () => {
 
 describe('cancel', () => {
   test('cancelling an active turn → cancelled true', async () => {
-    build(10);
+    await build(10);
     const sent = await post('/threads/dm-a/messages', { botId: 'a', text: 'long story' });
     const { turnId } = (await sent.json()) as { turnId: string };
 
@@ -290,5 +326,157 @@ describe('CORS and fallbacks', () => {
     const res = await app.request('/nope', { headers: auth });
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: 'not_found' });
+  });
+});
+
+describe('managing bots', () => {
+  const valid = { name: 'Helper', instructions: 'help', model: 'fake/fast', mcpServers: ['notes'] };
+
+  test('POST /bots creates a bot that is then listed and can answer', async () => {
+    const res = await post('/bots', valid);
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ bot: { id: 'helper', ...valid } });
+
+    const listed = (await (await app.request('/bots', { headers: auth })).json()) as { bots: BotConfig[] };
+    expect(listed.bots.map((bot) => bot.id)).toEqual(['a', 'b', 'helper']);
+    expect((await post('/threads/dm-helper/messages', { botId: 'helper', text: 'hi' })).status).toBe(202);
+  });
+
+  test('PUT /bots/:id replaces everything but the id', async () => {
+    const res = await send('PUT', '/bots/a', { ...valid, name: 'Renamed' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ bot: { id: 'a', ...valid, name: 'Renamed' } });
+    expect(registry.get('a')!.name).toBe('Renamed');
+  });
+
+  test('DELETE /bots/:id removes the bot and keeps its conversation on disk', async () => {
+    await post('/threads/dm-a/messages', { botId: 'a', text: 'hi' });
+    await harness.idle();
+
+    const res = await send('DELETE', '/bots/a');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ deleted: true });
+    expect(registry.get('a')).toBeNull();
+    expect((await harness.history('dm-a')).length).toBeGreaterThan(0);
+    expect((await post('/threads/dm-a/messages', { botId: 'a', text: 'hi' })).status).toBe(404);
+  });
+
+  test.each([
+    ['name', { name: '  ' }],
+    ['name', { name: 'bot a' }],
+    ['instructions', { instructions: 'x'.repeat(20_001) }],
+    ['model', { model: 'fake/huge' }],
+    ['model', { model: 'missing/x' }],
+    ['mcpServers', { mcpServers: ['nope'] }],
+  ])('a bad %s → 400 invalid_bot naming the field', async (field, change) => {
+    for (const res of [await post('/bots', { ...valid, ...change }), await send('PUT', '/bots/b', { ...valid, ...change })]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_bot', field });
+    }
+    expect(registry.list()).toEqual(bots);
+  });
+
+  test.each([
+    ['a missing field', { name: 'x', instructions: '', model: 'fake/fast' }],
+    ['an extra field', { ...valid, id: 'chosen' }],
+    ['a command smuggled in', { ...valid, command: '/bin/sh' }],
+    ['servers as objects', { ...valid, mcpServers: [{ name: 'x', command: '/bin/sh' }] }],
+    ['a number for the name', { ...valid, name: 7 }],
+    ['not an object', 'hello'],
+    ['broken JSON', '{"name":'],
+  ])('a body with %s → 400 invalid_body and nothing changes', async (_name, body) => {
+    for (const res of [await post('/bots', body), await app.request('/bots/a', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json', ...auth },
+      body: typeof body === 'string' ? body : JSON.stringify(body),
+    })]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ error: 'invalid_body' });
+    }
+    expect(registry.list()).toEqual(bots);
+  });
+
+  test('PUT and DELETE of an unknown bot → 404', async () => {
+    for (const res of [await send('PUT', '/bots/ghost', valid), await send('DELETE', '/bots/ghost')]) {
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'unknown_bot' });
+    }
+  });
+
+  test('the 51st bot → 409 bot_limit', async () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ id: `b${i}`, name: `B${i}`, instructions: '', model: 'fake/fast', mcpServers: [] }));
+    await build(0, many);
+    const res = await post('/bots', valid);
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'bot_limit' });
+  });
+
+  test('editing or deleting a bot with a turn running → 409 bot_busy and the bot is untouched', async () => {
+    await build(10);
+    const { turnId } = (await (await post('/threads/dm-a/messages', { botId: 'a', text: 'long one' })).json()) as { turnId: string };
+
+    for (const res of [await send('PUT', '/bots/a', valid), await send('DELETE', '/bots/a')]) {
+      expect(res.status).toBe(409);
+      expect(await res.json()).toEqual({ error: 'bot_busy' });
+    }
+    expect(registry.get('a')).toEqual(bots[0]);
+    expect((await send('PUT', '/bots/b', valid)).status).toBe(200);
+
+    await post(`/turns/${turnId}/cancel`, {});
+    await harness.idle();
+    expect((await send('DELETE', '/bots/a')).status).toBe(200);
+  });
+
+  test.each([
+    ['POST', '/bots'],
+    ['PUT', '/bots/a'],
+    ['DELETE', '/bots/a'],
+    ['GET', '/engines'],
+    ['GET', '/mcp-servers'],
+  ])('%s %s without a token → 401 and nothing changes', async (method, path) => {
+    const res = await app.request(path, {
+      method,
+      headers: { 'content-type': 'application/json' },
+      ...(method === 'GET' || method === 'DELETE' ? {} : { body: JSON.stringify(valid) }),
+    });
+    expect(res.status).toBe(401);
+    expect(registry.list()).toEqual(bots);
+  });
+
+  test('the preflight allows PUT and DELETE from the window', async () => {
+    const res = await app.request('/bots/a', {
+      method: 'OPTIONS',
+      headers: { Origin: ORIGIN, 'Access-Control-Request-Method': 'DELETE' },
+    });
+    const allowed = res.headers.get('access-control-allow-methods') ?? '';
+    expect(allowed).toContain('PUT');
+    expect(allowed).toContain('DELETE');
+  });
+});
+
+describe('engines and MCP servers', () => {
+  test('GET /engines reports each driver; one whose probe throws counts as not installed', async () => {
+    const res = await app.request('/engines', { headers: auth });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      engines: [
+        { id: 'fake', installed: true, loggedIn: true, models: ['fast', 'careful'] },
+        { id: 'missing', installed: false, loggedIn: false, models: [] },
+        { id: 'broken', installed: false, loggedIn: false, models: [] },
+      ],
+    });
+  });
+
+  test('GET /engines twice in a row probes each driver once', async () => {
+    await Promise.all([app.request('/engines', { headers: auth }), app.request('/engines', { headers: auth })]);
+    await app.request('/engines', { headers: auth });
+    expect(probes).toBe(1);
+  });
+
+  test('GET /mcp-servers lists name and description and never the command, arguments or paths', async () => {
+    const res = await app.request('/mcp-servers', { headers: auth });
+    const text = await res.text();
+    expect(JSON.parse(text)).toEqual({ servers: [{ name: 'notes', description: { pt: 'Notas', en: 'Notes' } }] });
+    expect(text).not.toContain('secret');
   });
 });
