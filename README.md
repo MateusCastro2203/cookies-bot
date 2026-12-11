@@ -89,10 +89,47 @@ servers you trust, and restart the app after editing the file.
 SDK, to show the protocol. It serves the sample notes in `config/notes-sample`.
 The bot Arquivista uses it.
 
-In this stage the core only **passes the server along** to the engine, which
-starts it and talks MCP to it. The core sees a tool call only when the engine
-reports it in its output; that is what appears under a message as
-`notes · read_note ok`. The core cannot yet approve or block a call.
+The core starts a server the first time a bot needs it and keeps it running
+until the app closes. The engine never talks to it directly; see the next
+section.
+
+## Gateway
+
+Every tool call of every bot passes through the core. To an engine there is
+one MCP server, the **gateway** (`POST /mcp` on the core, named `cookies`
+inside the CLI). Behind it are the servers of the catalog, which the core
+reaches as an MCP client, and the core's own tools.
+
+```
+claude CLI ──HTTP MCP──► gateway (core) ──stdio MCP──► notes server
+                             └──► internal tools: delegate, read_thread
+```
+
+- **What a bot sees.** The tools of every server configured on that bot, named
+  `<server>__<tool>`, plus its internal tools. The list is built from the bot's
+  configuration at the start of each turn, so a server ticked in the editor is
+  there on the next message. A configured server that fails to start is never
+  silently missing: it shows under the message as `notes · connect failed`.
+- **What the core sees.** Each call and its result, as they happen. They are
+  recorded in the thread (`notes · read_note ok`). This is where approval of a
+  call will live in a later stage.
+- **Two tokens.** The window has its token for the API. Each turn gets its own
+  token for the gateway, valid only while that turn runs and only on `/mcp`.
+  Neither opens the other door, and the gateway refuses any request that comes
+  from a web page. The turn token reaches the CLI in a file only your user can
+  read, never in a command-line argument.
+- **`delegate(bot, task)`** hands a task to another bot. That bot runs a turn of
+  its own in the same thread, in a fresh session that sees only the task, and
+  its answer comes back as the tool's result. In the window the delegated turn
+  appears set in below the message that asked for it. Limits: two levels deep,
+  eight delegated turns per message, ten minutes each. Cancelling the message
+  cancels everything under it.
+- **`read_thread()`** returns the finished messages of the conversation the bot
+  is in. It has no thread parameter: a bot reads only its own conversation.
+
+A bot gets internal tools in the editor ("Internal tools"). The default bot
+Maestro has both and is told to pass questions about notes to Arquivista. It is
+created on a first run only; on an existing install, tick `delegate` on any bot.
 
 ## How it fits together
 
@@ -102,6 +139,7 @@ desktop/main.mjs   Electron shell: starts the core, opens the window, stops both
       ▼
 src/api            HTTP API + SSE stream            ◄── web/ (React window)
 src/harness        runs one turn: prompt → driver → events
+src/gateway        the one MCP server engines see: connectors, internal tools, turn tokens
 src/registry       the bots (bots.json) and the MCP server catalog
 src/drivers        one driver per engine, all emit the same events
 src/core           events, bus, NDJSON store, fold (events → screen state)
