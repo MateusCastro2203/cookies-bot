@@ -121,6 +121,7 @@ export class Harness {
 
     const controller = new AbortController();
     const finished = this.runTurn(driver, ctx, controller, {
+      engine,
       prompt: text,
       model,
       systemPrompt: bot.instructions,
@@ -174,6 +175,23 @@ export class Harness {
     }
   }
 
+  /**
+   * The engine's own conversation id from an earlier turn of this bot in this
+   * thread, so the engine continues where it left off. It lives in the event
+   * history, which is why it survives a restart. A session belongs to one
+   * engine: if the bot moved to another engine, it starts fresh.
+   */
+  private async lastSessionRef(ctx: EventContext, engine: string): Promise<string | null> {
+    const events = await this.store.read(ctx.threadId);
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]!;
+      if (event.type === 'session.ref' && event.botId === ctx.botId && event.data.engine === engine) {
+        return event.data.sessionRef;
+      }
+    }
+    return null;
+  }
+
   /** Persist first, publish second: what a subscriber saw live is exactly what a replay returns. */
   private async emit(event: CanonicalEvent): Promise<void> {
     await this.store.append(event);
@@ -184,17 +202,18 @@ export class Harness {
     driver: Driver,
     ctx: EventContext,
     controller: AbortController,
-    request: { prompt: string; model: string; systemPrompt: string },
+    request: { engine: string; prompt: string; model: string; systemPrompt: string },
   ): Promise<void> {
+    const { engine, ...turn } = request;
     try {
       const outputs = driver.runTurn({
-        ...request,
+        ...turn,
         mcpEndpoint: null,
-        sessionRef: null,
+        sessionRef: await this.lastSessionRef(ctx, engine),
         signal: controller.signal,
       });
       for await (const output of outputs) {
-        await this.emit(stamp(output, ctx));
+        await this.emit(stamp(output, ctx, engine));
       }
       await this.emit(makeEvent('turn.completed', ctx, {}));
     } catch (error) {
@@ -219,7 +238,7 @@ export class Harness {
 }
 
 /** A driver output plus the context only the harness knows. */
-function stamp(output: DriverOutput, ctx: EventContext): CanonicalEvent {
+function stamp(output: DriverOutput, ctx: EventContext, engine: string): CanonicalEvent {
   switch (output.type) {
     case 'text.delta':
       return makeEvent('text.delta', ctx, output.data);
@@ -228,6 +247,6 @@ function stamp(output: DriverOutput, ctx: EventContext): CanonicalEvent {
     case 'turn.usage':
       return makeEvent('turn.usage', ctx, output.data);
     case 'session.ref':
-      throw new Error('not wired yet');
+      return makeEvent('session.ref', ctx, { engine, sessionRef: output.data.sessionRef });
   }
 }

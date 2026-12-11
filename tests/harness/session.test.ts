@@ -1,0 +1,159 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { EventBus } from '../../src/core/bus.ts';
+import type { CanonicalEvent } from '../../src/core/events.ts';
+import { ThreadStore } from '../../src/core/store.ts';
+import type { Driver, DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
+import { Harness, type BotConfig } from '../../src/harness/harness.ts';
+
+const bots: BotConfig[] = [
+  { id: 'a', name: 'Bot A', instructions: '', model: 'eng/m' },
+  { id: 'b', name: 'Bot B', instructions: '', model: 'eng/m' },
+  { id: 'c', name: 'Bot C, other engine', instructions: '', model: 'other/m' },
+];
+
+/** Emits the given session refs and records which sessionRef each turn received. */
+function sessionDriver(id: string, refsPerTurn: string[][]) {
+  const received: (string | null)[] = [];
+  const driver: Driver = {
+    id,
+    async probe() {
+      return { installed: true, loggedIn: true, models: ['m'] };
+    },
+    async *runTurn(input: TurnInput): AsyncGenerator<DriverOutput> {
+      const refs = refsPerTurn[received.length] ?? [];
+      received.push(input.sessionRef);
+      for (const sessionRef of refs) yield { type: 'session.ref', data: { sessionRef } };
+      yield { type: 'text.done', data: { text: 'ok' } };
+    },
+  };
+  return { driver, received };
+}
+
+let root: string;
+let bus: EventBus;
+let store: ThreadStore;
+let seen: CanonicalEvent[];
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'cookies-session-'));
+  bus = new EventBus();
+  store = new ThreadStore(root);
+  seen = [];
+  bus.subscribe((e) => seen.push(e));
+});
+
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function say(harness: Harness, botId: string, threadId = 'room') {
+  await harness.sendMessage({ threadId, botId, text: 'hi' });
+  await harness.idle();
+}
+
+describe('Harness engine sessions', () => {
+  test('the first turn gets no session; the next gets the one the driver reported', async () => {
+    const eng = sessionDriver('eng', [['s1'], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a');
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, 's1']);
+  });
+
+  test('session.ref is persisted and published with the engine of the turn', async () => {
+    const eng = sessionDriver('eng', [['s1']]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a');
+
+    const published = seen.find((e) => e.type === 'session.ref');
+    expect(published).toMatchObject({ threadId: 'room', botId: 'a', data: { engine: 'eng', sessionRef: 's1' } });
+    expect(published!.turnId).not.toBeNull();
+    expect((await store.read('room')).filter((e) => e.type === 'session.ref')).toEqual([published]);
+    expect(seen.at(-1)!.type).toBe('turn.completed');
+  });
+
+  test('another bot in the same thread does not inherit the session', async () => {
+    const eng = sessionDriver('eng', [['s1'], ['s2'], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a');
+    await say(harness, 'b');
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, null, 's1']);
+  });
+
+  test('a session from one engine is never handed to another', async () => {
+    const eng = sessionDriver('eng', [['s1']]);
+    const other = sessionDriver('other', [[]]);
+    const first = new Harness({ bus, store, drivers: { eng: eng.driver, other: other.driver }, bots });
+    await say(first, 'a');
+
+    // Same bot id, now configured on a different engine.
+    const moved: BotConfig[] = [{ id: 'a', name: 'Bot A', instructions: '', model: 'other/m' }];
+    const second = new Harness({ bus, store, drivers: { eng: eng.driver, other: other.driver }, bots: moved });
+    await say(second, 'a');
+
+    expect(other.received).toEqual([null]);
+  });
+
+  test('the same bot in another thread starts a new session', async () => {
+    const eng = sessionDriver('eng', [['s1'], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a', 'room');
+    await say(harness, 'a', 'other-room');
+
+    expect(eng.received).toEqual([null, null]);
+  });
+
+  test('a new harness over the same store, as after a restart, still finds the session', async () => {
+    const before = sessionDriver('eng', [['s1']]);
+    await say(new Harness({ bus, store, drivers: { eng: before.driver }, bots }), 'a');
+
+    const after = sessionDriver('eng', [[]]);
+    await say(new Harness({ bus: new EventBus(), store: new ThreadStore(root), drivers: { eng: after.driver }, bots }), 'a');
+
+    expect(after.received).toEqual(['s1']);
+  });
+
+  test('when a turn reports two sessions, the last one wins', async () => {
+    const eng = sessionDriver('eng', [['s1', 's2'], []]);
+    const harness = new Harness({ bus, store, drivers: { eng: eng.driver }, bots });
+
+    await say(harness, 'a');
+    await say(harness, 'a');
+
+    expect(eng.received).toEqual([null, 's2']);
+  });
+
+  test('a session reported by a turn that later fails is still kept', async () => {
+    const received: (string | null)[] = [];
+    const driver: Driver = {
+      id: 'eng',
+      async probe() {
+        return { installed: true, loggedIn: true, models: ['m'] };
+      },
+      async *runTurn(input: TurnInput): AsyncGenerator<DriverOutput> {
+        received.push(input.sessionRef);
+        if (received.length === 1) {
+          yield { type: 'session.ref', data: { sessionRef: 's1' } };
+          throw new Error('engine broke');
+        }
+        yield { type: 'text.done', data: { text: 'ok' } };
+      },
+    };
+    const harness = new Harness({ bus, store, drivers: { eng: driver }, bots });
+
+    await say(harness, 'a');
+    await say(harness, 'a');
+
+    expect(received).toEqual([null, 's1']);
+  });
+});
