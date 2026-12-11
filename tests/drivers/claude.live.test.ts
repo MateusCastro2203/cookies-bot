@@ -1,0 +1,78 @@
+// Talks to the real `claude` CLI, so it spends subscription quota.
+// Runs only when asked: COOKIES_LIVE=1 pnpm test tests/drivers/claude.live.test.ts
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { ClaudeDriver } from '../../src/drivers/claude.ts';
+import type { DriverOutput, TurnInput } from '../../src/drivers/driver.ts';
+
+describe.skipIf(process.env.COOKIES_LIVE !== '1')('ClaudeDriver against the real CLI', () => {
+  let dir: string;
+  let driver: ClaudeDriver;
+
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'cookies-claude-live-'));
+    driver = new ClaudeDriver({ cwd: join(dir, 'cwd') });
+  });
+
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const turn = (prompt: string, sessionRef: string | null, signal = new AbortController().signal): TurnInput => ({
+    prompt,
+    model: 'haiku',
+    systemPrompt: 'You are a test bot. Follow instructions exactly and be brief.',
+    mcpEndpoint: null,
+    sessionRef,
+    signal,
+  });
+
+  async function collect(input: TurnInput): Promise<DriverOutput[]> {
+    const outputs: DriverOutput[] = [];
+    for await (const output of driver.runTurn(input)) outputs.push(output);
+    return outputs;
+  }
+
+  const textOf = (outputs: DriverOutput[]) => {
+    const done = outputs.find((o) => o.type === 'text.done');
+    return done?.type === 'text.done' ? done.data.text : '';
+  };
+
+  test('probe sees an installed, logged-in CLI', async () => {
+    expect(await driver.probe()).toMatchObject({ installed: true, loggedIn: true });
+  }, 30_000);
+
+  test('streams an answer and remembers the conversation on the next turn', async () => {
+    const first = await collect(turn('Remember the word: abacate. Reply only: ok', null));
+    const ref = first.find((o) => o.type === 'session.ref');
+    expect(ref?.type).toBe('session.ref');
+    expect(first.some((o) => o.type === 'text.delta')).toBe(true);
+    expect(first.at(-1)).toMatchObject({ type: 'turn.usage' });
+
+    const sessionRef = ref?.type === 'session.ref' ? ref.data.sessionRef : null;
+    const second = await collect(turn('Which word did I ask you to remember? Reply with the word only.', sessionRef));
+    expect(textOf(second).toLowerCase()).toContain('abacate');
+  }, 120_000);
+
+  test('aborting leaves no claude child process behind', async () => {
+    const controller = new AbortController();
+    const run = (async () => {
+      for await (const output of driver.runTurn(turn('Count from 1 to 400, one number per line.', null, controller.signal))) {
+        if (output.type === 'text.delta') controller.abort();
+      }
+    })();
+    await expect(run).rejects.toMatchObject({ name: 'AbortError' });
+
+    await new Promise((resolve) => setTimeout(resolve, 2_500));
+    let children = '';
+    try {
+      children = execFileSync('pgrep', ['-P', String(process.pid), '-f', 'claude'], { encoding: 'utf8' });
+    } catch {
+      // pgrep exits 1 when nothing matches.
+    }
+    expect(children.trim()).toBe('');
+  }, 120_000);
+});

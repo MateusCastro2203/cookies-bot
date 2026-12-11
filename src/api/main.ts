@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { serve } from '@hono/node-server';
 import { EventBus } from '../core/bus.ts';
 import { resolveHome, ThreadStore } from '../core/store.ts';
+import { ClaudeDriver } from '../drivers/claude.ts';
 import { FakeDriver, loadFakeScript } from '../drivers/fake.ts';
 import { Harness, type BotConfig } from '../harness/harness.ts';
 import { createApp } from './server.ts';
@@ -15,8 +16,16 @@ const SHUTDOWN_GRACE_MS = 3_000;
 
 /** Fixed until stage 4 brings the registry and bots created from the window. */
 const BOTS: BotConfig[] = [
-  { id: 'biscoito', name: 'Biscoito', instructions: 'You are Biscoito. Answer quickly.', model: 'fake/fast' },
+  {
+    id: 'biscoito',
+    name: 'Biscoito',
+    instructions:
+      'You are Biscoito, a friendly assistant inside the Cookies-Bot app. Answer in the language the person writes in. Be brief.',
+    model: 'claude/haiku',
+  },
   { id: 'migalha', name: 'Migalha', instructions: 'You are Migalha. Answer carefully.', model: 'fake/careful' },
+  // A scripted bot that costs nothing, kept for trying the window out.
+  { id: 'farelo', name: 'Farelo', instructions: 'You are Farelo. Answer quickly.', model: 'fake/fast' },
 ];
 
 function fail(message: string): never {
@@ -45,11 +54,19 @@ const scriptPath =
   process.env.COOKIES_FAKE_SCRIPT ?? join(import.meta.dirname, '../../config/fake-script.json');
 
 const bus = new EventBus();
-const store = new ThreadStore(resolveHome());
+const home = resolveHome();
+const store = new ThreadStore(home);
 const harness = new Harness({
   bus,
   store,
-  drivers: { fake: new FakeDriver(await loadFakeScript(scriptPath)) },
+  drivers: {
+    fake: new FakeDriver(await loadFakeScript(scriptPath)),
+    // Its own empty folder: the CLI must not pick up files from wherever the app was started.
+    claude: new ClaudeDriver({
+      command: process.env.COOKIES_CLAUDE_BIN || 'claude',
+      cwd: join(home, 'engines', 'claude'),
+    }),
+  },
   bots: BOTS,
 });
 await harness.recoverInterrupted();

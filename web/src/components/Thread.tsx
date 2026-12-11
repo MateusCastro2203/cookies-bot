@@ -2,6 +2,12 @@ import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { ThreadState } from '../../../src/core/fold.ts';
 import type { BotConfig } from '../../../src/harness/harness.ts';
 import { useT } from '../i18n/index.ts';
+import type { Dict } from '../i18n/pt.ts';
+
+/** Engine failures the window knows how to say in the person's language; the rest is shown as it came. */
+function failureText(t: Dict, error: string): string {
+  return error === 'claude CLI not found' ? t.errors.engine_missing : error;
+}
 
 /** How close to the bottom still counts as "following the conversation". */
 const FOLLOW_THRESHOLD_PX = 80;
@@ -48,7 +54,7 @@ export function Thread(props: { bot: BotConfig; thread: ThreadState }) {
               {message.status === 'failed' && (
                 <span className="tag error">
                   {t.failed}
-                  {message.error ? `: ${message.error}` : ''}
+                  {message.error ? `: ${failureText(t, message.error)}` : ''}
                 </span>
               )}
             </li>

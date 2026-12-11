@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 
 const entry = join(import.meta.dirname, '../../src/api/main.ts');
+const fakeClaude = join(import.meta.dirname, '../fixtures/fake-claude.mjs');
 
 let home: string;
 let child: ChildProcess | null = null;
@@ -58,26 +59,26 @@ describe('core process', () => {
     expect((await fetch(`${base}/bots`)).status).toBe(401);
 
     const bots = (await (await fetch(`${base}/bots`, { headers })).json()) as { bots: { id: string }[] };
-    expect(bots.bots.map((b) => b.id)).toEqual(['biscoito', 'migalha']);
+    expect(bots.bots.map((b) => b.id)).toEqual(['biscoito', 'migalha', 'farelo']);
 
-    const sent = await fetch(`${base}/threads/dm-biscoito/messages`, {
+    const sent = await fetch(`${base}/threads/dm-farelo/messages`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ botId: 'biscoito', text: 'oi' }),
+      body: JSON.stringify({ botId: 'farelo', text: 'oi' }),
     });
     expect(sent.status).toBe(202);
 
     let types: string[] = [];
     for (let attempt = 0; attempt < 100 && !types.includes('turn.completed'); attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 50));
-      const history = (await (await fetch(`${base}/threads/dm-biscoito/events`, { headers })).json()) as {
+      const history = (await (await fetch(`${base}/threads/dm-farelo/events`, { headers })).json()) as {
         events: { type: string }[];
       };
       types = history.events.map((e) => e.type);
     }
     expect(types.at(-1)).toBe('turn.completed');
 
-    const onDisk = await readFile(join(home, 'threads', 'dm-biscoito.ndjson'), 'utf8');
+    const onDisk = await readFile(join(home, 'threads', 'dm-farelo.ndjson'), 'utf8');
     expect(onDisk.trimEnd().split('\n')).toHaveLength(types.length);
 
     core.proc.kill('SIGTERM');
@@ -93,17 +94,17 @@ describe('core process', () => {
     const reader = stream.body!.getReader();
     await reader.read();
 
-    await fetch(`${base}/threads/dm-biscoito/messages`, {
+    await fetch(`${base}/threads/dm-farelo/messages`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ botId: 'biscoito', text: 'conta uma história' }),
+      body: JSON.stringify({ botId: 'farelo', text: 'conta uma história' }),
     });
 
     core.proc.kill('SIGTERM');
     expect(await core.exited).toBe(0);
     await reader.cancel().catch(() => {});
 
-    const onDisk = await readFile(join(home, 'threads', 'dm-biscoito.ndjson'), 'utf8');
+    const onDisk = await readFile(join(home, 'threads', 'dm-farelo.ndjson'), 'utf8');
     const last = JSON.parse(onDisk.trimEnd().split('\n').at(-1)!);
     expect(last).toMatchObject({ type: 'turn.failed', data: { code: 'cancelled' } });
   }, 20_000);
@@ -125,6 +126,45 @@ describe('core process', () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
 
     expect((await fetch(`http://127.0.0.1:${port}/health`)).status).toBe(200);
+  }, 20_000);
+
+  async function runBiscoitoTurn(env: Record<string, string>) {
+    const core = start({ COOKIES_TOKEN: 'secret', COOKIES_PORT: '0', ...env });
+    const base = `http://127.0.0.1:${await core.port}`;
+    const headers = { Authorization: 'Bearer secret', 'content-type': 'application/json' };
+    const sent = await fetch(`${base}/threads/dm-biscoito/messages`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ botId: 'biscoito', text: 'oi' }),
+    });
+    expect(sent.status).toBe(202);
+
+    let events: { type: string; data: Record<string, unknown> }[] = [];
+    const ended = () => events.some((e) => e.type === 'turn.completed' || e.type === 'turn.failed');
+    for (let attempt = 0; attempt < 200 && !ended(); attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      events = ((await (await fetch(`${base}/threads/dm-biscoito/events`, { headers })).json()) as { events: typeof events }).events;
+    }
+    return { base, events };
+  }
+
+  test('Biscoito answers through the claude CLI and its session is recorded', async () => {
+    const { events } = await runBiscoitoTurn({ COOKIES_CLAUDE_BIN: fakeClaude, FAKE_CLAUDE_MODE: 'ok' });
+
+    expect(events.at(-1)!.type).toBe('turn.completed');
+    expect(events.find((e) => e.type === 'turn.started')!.data).toEqual({ engine: 'claude', model: 'haiku' });
+    expect(events.find((e) => e.type === 'text.done')!.data).toEqual({ text: 'hello from the probe' });
+    expect(events.find((e) => e.type === 'session.ref')!.data).toMatchObject({ engine: 'claude' });
+  }, 20_000);
+
+  test('without the claude CLI the turn fails clearly and the core keeps running', async () => {
+    const { base, events } = await runBiscoitoTurn({ COOKIES_CLAUDE_BIN: '/no/such/claude' });
+
+    expect(events.at(-1)).toMatchObject({
+      type: 'turn.failed',
+      data: { code: 'driver_error', message: 'claude CLI not found' },
+    });
+    expect((await fetch(`${base}/health`)).status).toBe(200);
   }, 20_000);
 
   test('a port that is not a number is rejected with code 1', async () => {

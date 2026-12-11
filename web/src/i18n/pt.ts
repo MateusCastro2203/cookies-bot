@@ -28,6 +28,7 @@ export const pt = {
     invalid_body: 'A mensagem está vazia ou é grande demais.',
     invalid_thread_id: 'Esta conversa tem um identificador inválido.',
     unauthorized: 'A janela perdeu o acesso ao núcleo. Feche e abra o aplicativo.',
+    engine_missing: 'O Claude não está instalado nesta máquina.',
     network: 'Não foi possível falar com o núcleo. Tentando reconectar.',
     generic: 'Algo deu errado. Tente de novo.',
   },

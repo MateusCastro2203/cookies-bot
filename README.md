@@ -5,8 +5,9 @@ model of your choice (subscription CLIs such as `claude`, `codex`, `grok`).
 Built in stages to learn the architecture; see the design in
 [`docs/specs`](docs/specs/2026-12-10-bots-plataforma-design.md).
 
-**Current state: stages 1 and 2.** The core, the event stream and the chat
-window work end to end with a fake engine. Real engines come in stage 3.
+**Current state: stages 1 to 3.** The core, the event stream and the chat
+window work end to end. One bot answers through the real `claude` CLI; two
+scripted bots cost nothing and are there for trying things out.
 
 ## Run
 
@@ -19,6 +20,22 @@ pnpm dev        # same, with hot reload
 pnpm test       # unit and integration tests
 pnpm typecheck
 ```
+
+## Engines
+
+| Bot | Engine | Needs |
+|---|---|---|
+| Biscoito | `claude/haiku` | the `claude` CLI installed and logged in to a subscription (`claude auth status`) |
+| Migalha, Farelo | `fake` | nothing |
+
+The Claude bot runs as `claude -p` with no tools, none of your settings, hooks
+or `CLAUDE.md`, and no MCP servers: it can only write text. It never uses an
+API key; the driver removes `ANTHROPIC_API_KEY` from the CLI's environment. The
+conversation continues across turns and restarts because the engine's session
+id is stored as an event (`session.ref`).
+
+`COOKIES_LIVE=1 pnpm test tests/drivers/claude.live.test.ts` runs the driver
+against the real CLI (spends a little quota). The normal suite never does.
 
 The fake engine answers `oi`, streams a long text for `conta ...` (use it to
 try the Stop button) and fails on purpose for `!erro`.

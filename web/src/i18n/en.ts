@@ -27,6 +27,7 @@ export const en: Dict = {
     invalid_body: 'The message is empty or too long.',
     invalid_thread_id: 'This conversation has an invalid identifier.',
     unauthorized: 'The window lost access to the core. Close and reopen the app.',
+    engine_missing: 'Claude is not installed on this machine.',
     network: 'Could not reach the core. Trying to reconnect.',
     generic: 'Something went wrong. Try again.',
   },
